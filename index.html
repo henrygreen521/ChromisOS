@@ -387,6 +387,7 @@ html:is([data-shelf=left],[data-shelf=right]) .pill.tote img{width:30px;height:2
 .term{height:100%;background:#16181d;color:#d7dae0;font-family:var(--mono);font-size:13px;line-height:1.5;padding:10px 12px;overflow:auto;white-space:pre-wrap;word-break:break-word;user-select:text;-webkit-user-select:text;cursor:text}
 .term .pr{color:#81c995}.term .pa{color:#8ab4f8}.term .er{color:#f28b82}.term .dm{color:#9aa0a6}
 .term .line{display:flex;gap:8px}
+.term .ai{color:#d97757;font-weight:600}.term .aitx{color:#e8eaed;margin:2px 0 6px}.term .aicode{display:block;background:#0d0f13;border:1px solid #2a2d35;border-radius:6px;padding:8px 10px;margin:6px 0;color:#c3e88d;overflow-x:auto;white-space:pre}.term .aiic{background:#2a2d35;border-radius:4px;padding:0 4px;color:#f8c555}
 .term input{flex:1;background:none;border:0;outline:0;color:inherit;font:inherit;padding:0;caret-color:#fff}
 
 /* ---------- App: Clock ---------- */
@@ -3550,15 +3551,173 @@ function appTerminal(b,w,o){
   C.backup=()=>{exportBackup();return 'Backup downloaded.'};
   C.restore=()=>{importBackup();return 'Choose a backup file…'};
   [['tetris','tetris'],['media','media'],['convert','convert'],['camera','camera'],['mirror','mirror']].forEach(([n,a])=>{C[n]=()=>{openApp(a);return `Opening ${n}…`}});
-  const h0=C.help;C.help=()=>h0()+'\n  grep  head  tail  wc  cp  mv  history  uname  backup  restore  tetris  media  convert  camera';
+  const h0=C.help;C.help=()=>h0()+'\n  claude   AI assistant (uses your own API key)\n  grep  head  tail  wc  cp  mv  history  uname  backup  restore  tetris  media  convert  camera';
   [['snake','snake'],['mines','mines'],['2048','g2048'],['weather','weather'],['taskmgr','taskmgr'],['top','taskmgr'],['paint','paint']].forEach(([n,a])=>{C[n]=()=>{openApp(a);return 'Opening '+n+'…'}});
+  /* ---- claude: Claude in the Terminal, using the user's own API key (saved only in this browser) ---- */
+  const AI_KEY='chromisClaudeKey',AI_MODEL='chromisClaudeModel';
+  const AI_MODELS={opus:{id:'claude-opus-5-5',inp:4,out:20,fb:1},sonnet:{id:'claude-sonnet-5-5',inp:2,out:10,fb:1},haiku:{id:'claude-haiku-5-5',inp:.1,out:.5}};
+  const AI_SYS='You are Claude, running inside the Terminal app of ChromisOS, a ChromeOS-style desktop that lives in a single web page. Keep replies short and terminal-friendly: plain text, short paragraphs, code in ``` fences, no tables. Your tools work on the OS\'s own virtual file system and shell, not a real computer: list_files, read_file, write_file (the user is asked to approve each write), run_command (OS shell commands such as ls, open, notify, wallpaper; the user approves each one) and open_app. Paths are relative to the Terminal\'s current folder unless they start with /. Only use tools when the request needs them.';
+  const AI_TOOLS=[
+    {name:'list_files',description:'List the files and folders in a folder of the OS file system.',input_schema:{type:'object',properties:{path:{type:'string',description:'Folder path; "." for the current folder'}},required:['path'],additionalProperties:false}},
+    {name:'read_file',description:'Read a text file from the OS file system.',input_schema:{type:'object',properties:{path:{type:'string'}},required:['path'],additionalProperties:false}},
+    {name:'write_file',description:'Create or overwrite a text file in the OS file system. The user approves it first.',input_schema:{type:'object',properties:{path:{type:'string'},content:{type:'string'}},required:['path','content'],additionalProperties:false}},
+    {name:'run_command',description:'Run one ChromisOS shell command (the same commands as the Terminal: ls, cat, mkdir, open, notify, wallpaper, sticky...). The user approves it first.',input_schema:{type:'object',properties:{command:{type:'string'}},required:['command'],additionalProperties:false}},
+    {name:'open_app',description:'Open one of the OS apps by its id, for example notes, paint, files, calculator, web.',input_schema:{type:'object',properties:{app:{type:'string'}},required:['app'],additionalProperties:false}}
+  ].map(t=>({...t,eager_input_streaming:true}));
+  const outDiv=out;
+  const ai={on:false,msgs:[],busy:null,wait:null,cost:0,pass:false};
+  const aiModel=()=>AI_MODELS[localStorage.getItem(AI_MODEL)]?localStorage.getItem(AI_MODEL):'opus';
+  const aiPrompt=()=>`<span class="ai">claude</span><span class="dm"> ›</span>`;
+  const md=t=>{
+    const parts=String(t).split(/```[^\n]*\n?/);
+    return parts.map((p,i)=>i%2?`<span class="aicode">${esc(p.replace(/\n$/,''))}</span>`:esc(p).replace(/`([^`\n]+)`/g,'<span class="aiic">$1</span>').replace(/\*\*([^*\n]+)\*\*/g,'<b>$1</b>').replace(/^#{1,4} (.+)$/gm,'<b>$1</b>')).join('');
+  };
+  const plain=h=>{const d=document.createElement('div');d.innerHTML=String(h);return d.textContent};
+  /* the next line the user types answers a question (key entry, y/n) */
+  const askLine=(q,secret)=>new Promise(r=>{print(q,'dm');ai.wait=r;inp.type=secret?'password':'text';inp.focus()});
+  function aiPr(){$('#pr',b).innerHTML=ai.on?aiPrompt():prompt()}
+  async function aiKey(force){
+    let k=localStorage.getItem(AI_KEY);
+    if(k&&!force)return k;
+    print('Claude needs your Anthropic API key. It is saved only in this browser and sent only to api.anthropic.com. Get one at console.anthropic.com → API keys.','dm');
+    k=((await askLine('Paste your API key (or press Enter to cancel):',true))||'').trim();
+    if(!k){print('Cancelled.','dm');return null}
+    if(!/^sk-ant-/.test(k)){print('That doesn’t look like an Anthropic key (they start with sk-ant-).','er');return null}
+    localStorage.setItem(AI_KEY,k);print('Key saved on this device. Type /key to change it or /logout to remove it.','dm');return k;
+  }
+  function aiStart(){ai.on=true;aiPr();print(`Claude (${aiModel()}) — ask anything. <span class="dm">/help for commands, /exit to leave, Ctrl+C to stop a reply.</span>`)}
+  function aiStop(){ai.on=false;aiPr();print('Left Claude.','dm')}
+  const aiHelp=()=>'/model opus|sonnet|haiku   switch model (now: '+aiModel()+')\n/clear   start a new conversation\n/cost    what this session has cost\n/key     change your API key\n/logout  remove your API key from this browser\n/exit    back to the shell';
+  async function aiSlash(l){
+    const [c,a]=l.slice(1).split(/\s+/);
+    if(c==='exit'||c==='quit')return aiStop();
+    if(c==='help')return print(aiHelp(),'dm');
+    if(c==='clear'){ai.msgs=[];return print('New conversation.','dm')}
+    if(c==='cost')return print(`This session: about $${ai.cost.toFixed(4)}`,'dm');
+    if(c==='key')return void aiKey(true);
+    if(c==='logout'){localStorage.removeItem(AI_KEY);return print('API key removed from this browser.','dm')}
+    if(c==='model'){if(!AI_MODELS[a])return print('Choose opus, sonnet or haiku. Prices per million tokens in/out: opus $4/$20, sonnet $2/$10, haiku $0.10/$0.50.','er');localStorage.setItem(AI_MODEL,a);ai.msgs=[];return print(`Now using ${a} (${AI_MODELS[a].id}). Started a new conversation.`,'dm')}
+    print(`Unknown command /${esc(c)}. Try /help.`,'er');
+  }
+  /* run a tool the model asked for; returns {text, err} */
+  async function aiTool(name,x){
+    const p=s=>resolve(cwd,String(s||'.'));
+    if(name==='list_files'){const n=node(p(x.path));if(!n||n.t!=='d')return {text:'No such folder',err:1};return {text:Object.entries(n.ch).map(([k,v])=>v.t==='d'?k+'/':k).join('\n')||'(empty)'}}
+    if(name==='read_file'){const n=node(p(x.path));if(!n||n.t!=='f')return {text:'No such file',err:1};const c=String(n.c);return {text:c.startsWith('data:')?'(binary file, not shown)':c.slice(0,100000)}}
+    if(name==='write_file'){
+      const parts=p(x.path),fname=parts.pop(),d=node(parts);if(!fname||!d||d.t!=='d')return {text:'Folder does not exist',err:1};
+      const ok=/^y/i.test(await askLine(`Claude wants to write <span class="pa">${esc(pstr([...parts,fname]))}</span> (${String(x.content).length} characters). Allow? [y/N]`));
+      if(!ok)return {text:'The user declined this write.',err:1};
+      if(d.ch[fname]&&d.ch[fname].t==='d')return {text:'That path is a folder',err:1};
+      d.ch[fname]={...(d.ch[fname]||{}),t:'f',c:String(x.content)};save();print('Saved '+esc(pstr([...parts,fname])),'dm');return {text:'Saved.'}
+    }
+    if(name==='run_command'){
+      const line=String(x.command||'').trim(),[c,...a]=line.split(/\s+/);if(!c)return {text:'Empty command',err:1};
+      if(c==='claude'||c==='sudo'||c.startsWith(':'))return {text:'That command is not available to Claude.',err:1};
+      const ok=/^y/i.test(await askLine(`Claude wants to run <span class="pr">${esc(line)}</span>. Allow? [y/N]`));
+      if(!ok)return {text:'The user declined this command.',err:1};
+      const f=C[c];if(!f)return {text:`command not found: ${c}`,err:1};
+      const r=f(a);if(r&&r.e){print(esc(r.e),'er');return {text:r.e,err:1}}if(r)print(r);return {text:plain(r||'')||'(done)'}
+    }
+    if(name==='open_app'){const id=String(x.app||'');if(!APPS[id]||APPS[id].hidden)return {text:'Unknown app. Apps: '+Object.keys(APPS).filter(k=>!APPS[k].hidden).join(', '),err:1};openApp(id);return {text:'Opened '+id}}
+    return {text:'Unknown tool',err:1};
+  }
+  /* one streamed request; returns the assistant message ({content, stop_reason}) */
+  async function aiStream(key,signal){
+    const m=AI_MODELS[aiModel()];
+    const body={model:m.id,max_tokens:64000,stream:true,cache_control:{type:'ephemeral'},output_config:{effort:'medium'},system:AI_SYS,tools:AI_TOOLS,messages:ai.msgs};
+    const h={'content-type':'application/json','x-api-key':key,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'};
+    if(m.fb){body.fallbacks='default';h['anthropic-beta']='server-side-fallback-2026-07-01'}
+    const res=await fetch('https://api.anthropic.com/v1/messages',{method:'POST',headers:h,body:JSON.stringify(body),signal});
+    if(!res.ok){let msg=res.status+' '+res.statusText;try{const j=await res.json();msg=j.error&&j.error.message||msg}catch{}const e=new Error(msg);e.status=res.status;throw e}
+    const blocks=[],raw=[],out={content:blocks,stop_reason:null,usage:{}};let live=null,liveText='',thinkEl=null;
+    const rd=res.body.getReader(),dec=new TextDecoder();let buf='';
+    const onEvent=ev=>{
+      if(ev.type==='message_start'){Object.assign(out.usage,ev.message.usage||{})}
+      else if(ev.type==='content_block_start'){
+        const cb=JSON.parse(JSON.stringify(ev.content_block));blocks[ev.index]=cb;raw[ev.index]='';
+        if(cb.type==='text'){live=document.createElement('div');live.className='aitx';outDiv.appendChild(live);liveText=cb.text||'';live.innerHTML=md(liveText)}
+        else if(cb.type==='thinking'&&!thinkEl){thinkEl=document.createElement('div');thinkEl.className='dm';thinkEl.textContent='✻ thinking…';outDiv.appendChild(thinkEl)}
+        else if(cb.type==='tool_use'){print(`<span class="ai">⏺</span> ${esc(cb.name)}…`,'dm')}
+      }
+      else if(ev.type==='content_block_delta'){
+        const cb=blocks[ev.index],d=ev.delta;if(!cb)return;
+        if(d.type==='text_delta'){cb.text=(cb.text||'')+d.text;liveText=cb.text;if(live)live.innerHTML=md(liveText)}
+        else if(d.type==='input_json_delta')raw[ev.index]+=d.partial_json;
+        else if(d.type==='thinking_delta')cb.thinking=(cb.thinking||'')+d.thinking;
+        else if(d.type==='signature_delta')cb.signature=(cb.signature||'')+d.signature;
+        term.scrollTop=term.scrollHeight;
+      }
+      else if(ev.type==='content_block_stop'){
+        const cb=blocks[ev.index];
+        if(cb&&cb.type==='tool_use'){try{cb.input=raw[ev.index]?JSON.parse(raw[ev.index]):{}}catch{cb.input=null;cb._bad=raw[ev.index]}}
+        if(cb&&cb.type==='text')live=null;
+      }
+      else if(ev.type==='message_delta'){if(ev.delta&&ev.delta.stop_reason)out.stop_reason=ev.delta.stop_reason;Object.assign(out.usage,ev.usage||{})}
+      else if(ev.type==='error'){throw new Error(ev.error&&ev.error.message||'Stream error')}
+    };
+    for(;;){
+      const {done,value}=await rd.read();if(done)break;
+      buf+=dec.decode(value,{stream:true});let i;
+      while((i=buf.indexOf('\n\n'))>=0){const chunk=buf.slice(0,i);buf=buf.slice(i+2);const dl=chunk.split('\n').filter(l=>l.startsWith('data:')).map(l=>l.slice(5).trim()).join('');if(dl)onEvent(JSON.parse(dl))}
+    }
+    if(thinkEl)thinkEl.remove();
+    const u=out.usage,inTok=(u.input_tokens||0)+(u.cache_creation_input_tokens||0)*1.25+(u.cache_read_input_tokens||0)*.1;
+    ai.cost+=(inTok*m.inp+(u.output_tokens||0)*m.out)/1e6;
+    return out;
+  }
+  async function aiAsk(text){
+    const key=await aiKey();if(!key)return;
+    ai.msgs.push({role:'user',content:text});
+    const ctl=new AbortController();ai.busy=ctl;
+    try{
+      for(let turn=0;turn<12;turn++){
+        const msg=await aiStream(key,ctl.signal);
+        /* keep every block (thinking and fallback blocks included) exactly as it came */
+        ai.msgs.push({role:'assistant',content:msg.content.filter(Boolean).map(({_bad,...cb})=>cb)});
+        if(msg.stop_reason==='refusal'){print('Claude declined to answer that.','er');break}
+        if(msg.stop_reason==='max_tokens'){print('(reply was cut off: it hit the length limit)','dm');break}
+        if(msg.stop_reason!=='tool_use')break;
+        const results=[];
+        for(const cb of msg.content.filter(c=>c&&c.type==='tool_use')){
+          if(!cb.input||typeof cb.input!=='object'){results.push({type:'tool_result',tool_use_id:cb.id,content:'INVALID_JSON: the tool input could not be parsed; send it again.',is_error:true});continue}
+          const r=await aiTool(cb.name,cb.input);
+          results.push({type:'tool_result',tool_use_id:cb.id,content:r.text,...(r.err?{is_error:true}:{})});
+        }
+        ai.msgs.push({role:'user',content:results});
+      }
+      print(`<span class="dm">$${ai.cost.toFixed(4)} this session</span>`);
+    }catch(e){
+      if(e.name==='AbortError'){print('(stopped)','dm');ai.msgs.push({role:'assistant',content:'(stopped by the user)'})}
+      else{
+        if(ai.msgs.at(-1)&&ai.msgs.at(-1).role==='user'&&typeof ai.msgs.at(-1).content==='string')ai.msgs.pop();
+        print(e.status===401?'Your API key was rejected. Type /key to enter a new one.':e.status===429?'Rate limited or out of credit. Wait a moment, or check your plan at console.anthropic.com.':e instanceof TypeError?'Couldn’t reach api.anthropic.com (offline, or blocked on this network).':'Error: '+esc(e.message),'er');
+      }
+    }finally{ai.busy=null;term.scrollTop=term.scrollHeight}
+  }
+  C.claude=a=>{
+    const q=a.join(' ').trim();
+    if(q==='--logout'){localStorage.removeItem(AI_KEY);return 'API key removed from this browser.'}
+    aiStart();if(q){print(aiPrompt()+' '+esc(q));aiAsk(q)}else aiKey();return '';
+  };
+  /* typed lines go to Claude while it is on; answers to its questions come first */
+  function aiLine(v){
+    if(ai.wait){const r=ai.wait,secret=inp.type==='password';ai.wait=null;inp.type='text';print(secret?(v?'••••••••':''):esc(v),'dm');r(v);return true}
+    if(!ai.on)return false;
+    if(ai.busy){print('Claude is still replying — press Ctrl+C to stop it.','dm');return true}
+    print(aiPrompt()+' '+esc(v));const t=v.trim();if(!t)return true;
+    if(t.startsWith('/'))aiSlash(t);else aiAsk(t);
+    return true;
+  }
   function run(line){
     print(prompt()+' '+esc(line));const [c,...a]=line.trim().split(/\s+/);if(!c)return;
     const f=C[c];if(!f)return print(`wsh: ${esc(c)}: command not found. Try "help".`,'er');
     const r=f(a);if(r&&r.e)print(esc(r.e),'er');else if(r)print(r);
   }
   inp.onkeydown=e=>{
-    if(e.key==='Enter'){const v=inp.value;if(v.trim()){hist.push(v);hi=hist.length}inp.value='';run(v)}
+    if(e.key==='Enter'){const v=inp.value,secret=inp.type==='password';if(v.trim()&&!secret&&!ai.wait){hist.push(v);hi=hist.length}inp.value='';if(!aiLine(v))run(v)}
+    else if(e.key==='c'&&e.ctrlKey&&ai.busy&&!getSelection().toString()){e.preventDefault();ai.busy.abort()}
+    else if(e.key==='Escape'&&ai.busy){ai.busy.abort()}
     else if(e.key==='ArrowUp'){e.preventDefault();if(hi>0)inp.value=hist[--hi]}
     else if(e.key==='ArrowDown'){e.preventDefault();inp.value=hi<hist.length-1?hist[++hi]:(hi=hist.length,'')}
     else if(e.key==='l'&&e.ctrlKey){e.preventDefault();C.clear()}
