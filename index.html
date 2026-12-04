@@ -1596,7 +1596,7 @@ IC.chat='<defs><linearGradient id="chg" x1="0" y1="0" x2="1" y2="1"><stop offset
 APPS.chat={name:'Chat',w:1040,h:680,render:appChat,onreopen:(w,o)=>{if(o&&o.ch&&w.openChannel)w.openChannel(o.ch)}};
 if(!S.chatPinned){const p=pins();if(!p.includes('chat'))p.push('chat');S.chatPinned=1;save()}
 
-const CHAT_DEFAULT_SERVER='https://mc-iqyjw044bt.bunny.run';
+const CHAT_DEFAULT_SERVER='https://chromisos-chat.chromisos-chat.workers.dev';
 const chatServer=()=>(localStorage.getItem('chatServer')||CHAT_DEFAULT_SERVER).replace(/\/+$/,'');
 const chatProfile=()=>{try{return JSON.parse(localStorage.getItem('chatProfile')||'null')}catch{return null}};
 const chatSaveProfile=p=>localStorage.setItem('chatProfile',JSON.stringify(p));
