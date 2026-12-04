@@ -310,11 +310,15 @@ var f=self.fetch;if(f)self.fetch=function(i,o){if(i&&typeof i==="object"&&!(i in
 if(self.XMLHttpRequest){var xo=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){arguments[1]=px(u);return xo.apply(this,arguments)}}
 if(self.importScripts){var is=self.importScripts;self.importScripts=function(){return is.apply(this,[].map.call(arguments,px))}}
 wrapW(self,C,px);}
+/* blob:/data: worker scripts are read right away (pages often revoke the blob URL the moment the Worker is created) and run behind the prelude; http(s) scripts are loaded through the proxy */
 function wrapW(g,C,px){["Worker","SharedWorker"].forEach(function(k){var O=g[k];if(!O||O.__px)return;
 var W=function(u,o){var s;try{s=String(u instanceof g.URL?u.href:u)}catch(e){return new O(u,o)}
 var src=/^(blob:|data:)/i.test(s)?s:px(s),mod=o&&o.type==="module";
 var pre="var wpre="+wpre+";\\nfunction wrapW"+String(wrapW).slice(String(wrapW).indexOf("("))+"\\nwpre("+JSON.stringify(C)+");\\n";
-var code=pre+(mod?"await import("+JSON.stringify(src)+");":"importScripts("+JSON.stringify(src)+");");
+var MK="/*pxw*/",code;
+if(src===s){var txt=null;try{var x=new XMLHttpRequest();x.open("GET",s,false);x.send();if(x.status===200||x.status===0)txt=x.responseText}catch(e){}
+if(txt===null)return new O(u,o);code=txt.indexOf(MK)===0?txt:MK+pre+txt}
+else code=MK+pre+(mod?"await import("+JSON.stringify(src)+");":"importScripts("+JSON.stringify(src)+");");
 try{return new O(URL.createObjectURL(new Blob([code],{type:"text/javascript"})),o)}catch(e){return new O(u,o)}};
 W.prototype=O.prototype;W.__px=1;try{Object.defineProperty(W,"name",{value:k})}catch(e){}g[k]=W})}
 wrapW(window,{P:P,B:B,H:location.origin!=="null"?location.origin:""},px);
