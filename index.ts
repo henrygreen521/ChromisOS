@@ -27,7 +27,7 @@
 const ALLOWED_ORIGINS = list(Deno.env.get("ALLOWED_ORIGINS") ?? "*");
 const ALLOWED_HOSTS = list(Deno.env.get("ALLOWED_HOSTS") ?? "");
 const PROXY_KEY = Deno.env.get("PROXY_KEY") ?? "";
-const MAX_REDIRECTS = 5;
+const MAX_REDIRECTS = 20; // browsers allow ~20; login/CDN chains often need more than 5
 const TIMEOUT_MS = 25_000;
 
 // Sites that should be opened from their own mirror instead of being proxied.
@@ -301,6 +301,23 @@ if(a.protocol!=="http:"&&a.protocol!=="https:")return u;
 return P+"?url="+encodeURIComponent(a.href)}catch(e){return u}}
 var of=window.fetch;if(of)window.fetch=function(i,o){if(typeof i==="string"||i instanceof URL)i=px(i);return of.call(this,i,o)};
 var ox=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){arguments[1]=px(u);return ox.apply(this,arguments)};
+function wpre(C){var OU=self.URL,P=C.P,B=C.B;
+function px(u){try{if(u instanceof OU)u=u.href;else if(u&&typeof u==="object"&&u.url)u=u.url;if(typeof u!=="string")return u;var t=u.trim();
+if(!t||/^(data:|blob:|javascript:|about:)/i.test(t)||t.indexOf(P)===0)return u;
+var a=new OU(t,B);if(C.H&&a.origin===C.H)a=new OU(a.pathname+a.search+a.hash,B);
+if(a.protocol!=="http:"&&a.protocol!=="https:")return u;return P+"?url="+encodeURIComponent(a.href)}catch(e){return u}}
+var f=self.fetch;if(f)self.fetch=function(i,o){if(i&&typeof i==="object"&&!(i instanceof OU)&&i.url){var r=px(i.url);if(r!==i.url)i=new Request(r,i)}else i=px(i);return f.call(this,i,o)};
+if(self.XMLHttpRequest){var xo=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){arguments[1]=px(u);return xo.apply(this,arguments)}}
+if(self.importScripts){var is=self.importScripts;self.importScripts=function(){return is.apply(this,[].map.call(arguments,px))}}
+wrapW(self,C,px);}
+function wrapW(g,C,px){["Worker","SharedWorker"].forEach(function(k){var O=g[k];if(!O||O.__px)return;
+var W=function(u,o){var s;try{s=String(u instanceof g.URL?u.href:u)}catch(e){return new O(u,o)}
+var src=/^(blob:|data:)/i.test(s)?s:px(s),mod=o&&o.type==="module";
+var pre="var wpre="+wpre+";\\nfunction wrapW"+String(wrapW).slice(String(wrapW).indexOf("("))+"\\nwpre("+JSON.stringify(C)+");\\n";
+var code=pre+(mod?"await import("+JSON.stringify(src)+");":"importScripts("+JSON.stringify(src)+");");
+try{return new O(URL.createObjectURL(new Blob([code],{type:"text/javascript"})),o)}catch(e){return new O(u,o)}};
+W.prototype=O.prototype;W.__px=1;try{Object.defineProperty(W,"name",{value:k})}catch(e){}g[k]=W})}
+wrapW(window,{P:P,B:B,H:location.origin!=="null"?location.origin:""},px);
 var sa=Element.prototype.setAttribute;Element.prototype.setAttribute=function(n,v){
 var l=String(n).toLowerCase();if(this.tagName!=="IFRAME"&&(l==="src"||(l==="href"&&this.tagName==="LINK")))v=px(v);return sa.call(this,n,v)};
 [[HTMLImageElement,"src"],[HTMLScriptElement,"src"],[HTMLSourceElement,"src"],[HTMLMediaElement,"src"],[HTMLLinkElement,"href"]].forEach(function(x){
@@ -452,6 +469,7 @@ async function fetchFollow(
   let current = target;
   let m = method;
   let res!: Response;
+  const seen = new Set<string>(); // url + cookies at each hop: the same pair twice is a real loop
 
   for (let i = 0; i <= MAX_REDIRECTS; i++) {
     await assertSafeTarget(current);
@@ -499,6 +517,9 @@ async function fetchFollow(
         res.body?.cancel();
       } catch { /* ignore */ }
       current = new URL(loc, current);
+      const sig = current.toString() + "|" + [...(jar.get(current.hostname) ?? [])].join(";");
+      if (seen.has(sig)) return { res, current, method: m, tooMany: true };
+      seen.add(sig);
       if (res.status === 303 || ((res.status === 301 || res.status === 302) && m === "POST")) m = "GET";
       continue;
     }
@@ -511,6 +532,7 @@ const STRIP_REQ = new Set([
   "host", "connection", "content-length", "origin", "referer", "cookie", "user-agent",
   "x-target-url", "x-proxy-key", "x-real-ip", "cf-connecting-ip", "x-deno-subhost",
   "x-deno-execution-id", "apikey", "x-client-info", "te", "upgrade-insecure-requests",
+  "accept-encoding",
 ]);
 // sb-*, sec-* (browser fetch metadata for the proxy hop, not the target), x-supabase-*, x-forward* (x-forwarded-for etc.)
 const STRIP_REQ_PREFIX = ["sb-", "sec-", "x-supabase", "x-forward"];
@@ -670,7 +692,8 @@ Deno.serve(async (req: Request) => {
     const ct = res.headers.get("content-type") ?? "";
     const isHtml = /text\/html|application\/xhtml\+xml/i.test(ct);
     const isCss = /text\/css/i.test(ct);
-    if (!noRewrite && req.method === "GET" && res.status < 300 && (isHtml || isCss)) {
+    const partial = res.status === 206 || req.headers.has("range");
+    if (!noRewrite && !partial && req.method === "GET" && res.status < 300 && (isHtml || isCss)) {
       const buf = await res.arrayBuffer();
       if (buf.byteLength <= MAX_REWRITE_BYTES) {
         const text = decodeBody(buf, ct);
@@ -683,6 +706,11 @@ Deno.serve(async (req: Request) => {
       }
       return new Response(buf, { status: res.status, statusText: res.statusText, headers: out });
     }
+
+    // Body is passed through as-is: keep its length unless fetch() decompressed it
+    const len = res.headers.get("content-length");
+    if (len && !res.headers.get("content-encoding")) out.set("content-length", len);
+    if (!out.has("accept-ranges") && res.status === 200 && len) out.set("accept-ranges", res.headers.get("accept-ranges") ?? "bytes");
 
     // WebAssembly.compileStreaming / instantiateStreaming insist on application/wasm
     let outBody: BodyInit | null = res.body;
