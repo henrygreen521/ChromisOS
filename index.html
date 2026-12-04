@@ -201,6 +201,7 @@ body:has(#quickPanel:not(.hidden)) #statusDetails{background:var(--tint2)}
 .modal{position:fixed;inset:0;z-index:92;background:#0006;display:grid;place-items:center;animation:panel-in .15s}
 .dialog{width:min(380px,92vw);background:#fff;border-radius:18px;padding:22px;box-shadow:0 12px 50px #0007}
 .dialog h3{margin:0 0 14px;font-size:17px;font-weight:500}
+.dialog.wn{width:min(440px,94vw)}.wn-hd{display:flex;flex-direction:column;gap:6px;margin-bottom:6px}.wn-hd h3{margin:0}.wn-v{align-self:flex-start;background:var(--accent,#1a73e8);color:#fff;border-radius:99px;padding:2px 10px;font-size:12px;font-weight:500}.wn-i{padding:10px 0;border-bottom:1px solid #8883}.wn-i>b{display:block;font-weight:500;font-size:14px}.wn-i small b{font-family:var(--mono);font-weight:500}.wn-i small{display:block;color:#5f6368;font-size:13px;margin-top:2px;line-height:1.4}
 .dialog input{width:100%;height:42px;border:1px solid #dadce0;border-radius:10px;padding:0 12px;outline:0;font-size:14px}
 .dialog input:focus{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 22%,transparent)}
 .dialog .row{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
@@ -3015,11 +3016,12 @@ function appPhotos(b,w,o){
 function applyExtras(){
   const h=document.documentElement;h.classList.toggle('rm',!!S.rm);h.classList.toggle('bigcur',!!S.bigcur);
   if(typeof tickClock==='function')try{tickClock()}catch(e){}
+  if(typeof applyCloak==='function')applyCloak();
 }
 function appSettings(b,w,o){
-  const BUILD='2.0.'+Array.from({length:8},()=>'0123456789abcdef'[Math.random()*16|0]).join('');
+  const BUILD=OS_VER+'.'+Array.from({length:8},()=>'0123456789abcdef'[Math.random()*16|0]).join('');
   let bnN=0,bnT=0,page=(o&&o.page)||'net',q='';
-  const IC={net:'<path d="M2 8a16 16 0 0 1 20 0M5 12a11 11 0 0 1 14 0m-10 4a5 5 0 0 1 6 0"/><path d="M12 20h.01"/>',bt:'<path d="M7 7l10 10-5 5V2l5 5L7 17"/>',acc:'<path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21c0-4 4-6 8-6s8 2 8 6"/>',dev:'<path d="M5 5h14v10H5zM3 19h18"/>',wall:'<path d="M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M9 9h.01"/>',priv:'<path d="M6 11h12v9H6zM8 11V8a4 4 0 0 1 8 0v3"/>',a11y:'<path d="M12 5.5h.01M5 9l7 1 7-1M12 10v4l-3 6M12 14l3 6"/>',sys:'<path d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/>',about:'<path d="M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM12 11v6M12 7.5h.01"/>',code:'<path d="M8 8l-4 4 4 4M16 8l4 4-4 4"/>',search:'<path d="M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM21 21l-5-5"/>',chev:'<path d="M9 6l6 6-6 6"/>'};
+  const IC={net:'<path d="M2 8a16 16 0 0 1 20 0M5 12a11 11 0 0 1 14 0m-10 4a5 5 0 0 1 6 0"/><path d="M12 20h.01"/>',bt:'<path d="M7 7l10 10-5 5V2l5 5L7 17"/>',acc:'<path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21c0-4 4-6 8-6s8 2 8 6"/>',dev:'<path d="M5 5h14v10H5zM3 19h18"/>',wall:'<path d="M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M9 9h.01"/>',priv:'<path d="M6 11h12v9H6zM8 11V8a4 4 0 0 1 8 0v3"/>',a11y:'<path d="M12 5.5h.01M5 9l7 1 7-1M12 10v4l-3 6M12 14l3 6"/>',sys:'<path d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/>',about:'<path d="M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM12 11v6M12 7.5h.01"/>',code:'<path d="M8 8l-4 4 4 4M16 8l4 4-4 4"/>',search:'<path d="M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM21 21l-5-5"/>',chev:'<path d="M9 6l6 6-6 6"/>',mask:'<path d="M3 3l18 18M10.6 6.1A10 10 0 0 1 12 6c6 0 9.5 6 9.5 6a17 17 0 0 1-2.8 3.4M6.6 6.6C3.9 8.4 2.5 12 2.5 12s3.5 6 9.5 6a9.6 9.6 0 0 0 4.4-1"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/>'};
   const ico=(k,n=22)=>`<svg viewBox="0 0 24 24" width="${n}" height="${n}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${IC[k]}</svg>`;
   const R=(t,sub,right,attr)=>`<div class="cr${attr?' click':''}"${attr||''}><div class="ct"><b>${t}</b>${sub?`<small>${sub}</small>`:''}</div>${right?`<div class="cx">${right}</div>`:''}</div>`;
   const SW=(k,on,label)=>`<button class="switch ${on?'on':''}" data-t="${k}" role="switch" aria-checked="${!!on}" aria-label="${label}"></button>`;
@@ -3073,6 +3075,9 @@ function appSettings(b,w,o){
         ['Lock screen and sign-in',[R('Password','Asked on the sign-in screen at the start of each session and after a crash',`<span class="st" id="pwSt">${S.pw?'Password set':'No password'}</span>`),`<div class="cblock"><div class="pxf"><input id="acPw" type="password" placeholder="New password (empty removes it)" autocomplete="new-password" aria-label="Password"><div style="display:flex;align-items:center;gap:10px"><button class="btn fill" data-pw>Save password</button></div></div></div>`,R('Lock screen when waking from sleep','',SWD('lockwake',true,'Lock on wake')),R('Show notifications on the lock screen','',SWD('locknotif',false,'Lock screen notifications'))]],
         ['Privacy controls',[R('Safe Browsing','',SEL('safe',['Standard','Enhanced','Off'],'Standard')),R('Send usage and diagnostic data','Help improve ChromeOS',SWD('diag',false,'Diagnostic data')),R('Clear browsing data','Clears your downloads list',`<button class="btn" data-clear>Clear</button>`)]],
         ['Site permissions',[R('Location','',SEL('plocation',['Ask','Block'],'Ask')),R('Camera','',SEL('pcamera',['Ask','Block'],'Ask')),R('Microphone','',SEL('pmic',['Ask','Block'],'Ask')),R('Notifications','Ask lets websites request permission; Block denies all',SEL('pnotif',['Ask','Block'],'Ask'))]],['Site notifications',siteNotifRows()]]},
+      {id:'stealth',l:'Cloak and panic',s:'Tab disguise, panic key',i:'mask',secs:[
+        ['Tab cloak',[R('Disguise this tab','Changes the tab’s title and icon',SEL('cloak',['Off',...Object.keys(CLOAKS),'Custom'],'Off')),...(S.cloak==='Custom'?[`<div class="cblock"><div class="pxf"><input id="ckT" placeholder="Tab title" maxlength="80" value="${esc(S.cloakT||'')}" aria-label="Tab title"><input id="ckI" placeholder="Icon URL (https://…/favicon.ico)" spellcheck="false" value="${esc(S.cloakI||'')}" aria-label="Icon URL"><div><button class="btn fill" data-cksave>Save</button></div></div></div>`]:[]),R('Only when you leave the tab','Shows the real title while you’re using it',SWD('cloakBlur',false,'Only cloak when away')),R('Open in about:blank','Runs the OS in a blank tab that keeps this address out of your history',`<button class="btn" data-blank>Open</button>`)]],
+        ['Panic key',[R('Panic key','Press it anywhere to leave right away. A single key is ignored while you type; a combo like Alt+Q works everywhere.',`<button class="btn" data-pkey style="font-family:var(--mono);min-width:64px">${esc(keyLabel(panicKey()))}</button>`),`<div class="cblock"><div class="pxf"><input id="pnU" placeholder="https://classroom.google.com" spellcheck="false" value="${esc(S.panicUrl||'')}" aria-label="Panic site"><div><button class="btn fill" data-pnsave>Save site</button></div></div></div>`,R('Mute sound first','Pauses videos and music before leaving',SWD('panicMute',true,'Mute on panic')),R('Try it','Leaves this page now',`<button class="btn danger" data-panic>Panic now</button>`)]]]},
       {id:'apps',l:'Apps',s:'Notifications, defaults',i:'about',secs:[
         ['Notifications',[R('App notifications','Allow apps to show notifications',SWD('appnotif',true,'App notifications'))]],
         ['Manage your apps',[GO('launcher','Open the launcher','See all your apps'),SAY('Google Play Store','Not available in the web port',NA)]],
@@ -3090,9 +3095,9 @@ function appSettings(b,w,o){
         ['Backup',[R('Back up your data','Download everything stored in this browser as a file',`<button class="btn" data-bak>Export</button>`),R('Restore from backup','Replaces all current data with a backup file',`<button class="btn danger" data-rst>Import…</button>`)]],
         ['Reset',[R('Reset ChromeOS Webport','Erase all data and start over',`<button class="btn danger" data-reset>Reset…</button>`)]]]},
       {id:'about',l:'About ChromeOS',s:'Version, help, credits',i:'about',secs:[
-        ['About ChromeOS',[R('ChromeOS Webport','Version 2.0 · a ChromeOS-style desktop that runs in a single HTML file','<span style="color:#188038">Up to date</span>'),R('Build number','',`<span id="bn" style="font-family:var(--mono);cursor:default;user-select:none">${BUILD}</span>`),R('Check for updates','',`<button class="btn" data-update>Check for updates</button>`)]],
+        ['About ChromeOS',[R('ChromeOS Webport','Version '+OS_VER+' · a ChromeOS-style desktop that runs in a single HTML file','<span style="color:#188038">Up to date</span>'),R('What’s new','See what changed in version '+OS_VER,`<button class="btn" data-wn>Show</button>`),R('Build number','',`<span id="bn" style="font-family:var(--mono);cursor:default;user-select:none">${BUILD}</span>`),R('Check for updates','',`<button class="btn" data-update>Check for updates</button>`)]],
         ['Help',[SAY('Get help with ChromeOS','Tips and support',NA),SAY('Report an issue','Send feedback',NA),GO('diag','Diagnostics','Check CPU, memory and running apps')]],
-        ['Additional details',[R('Channel','','Stable'),R('Platform version','','Webport 2.0'),R('Browser version','',esc(ver))]],
+        ['Additional details',[R('Channel','','Stable'),R('Platform version','','Webport '+OS_VER),R('Browser version','',esc(ver))]],
         ['Legal',[SAY('Terms of Service','',NA),SAY('Open source software','',NA)]],
         ['Credits',[R('Creator','','Greenskid14'),R('TikTok','','@greenskid14')]]]}
     ];
@@ -3127,6 +3132,12 @@ function appSettings(b,w,o){
     if(e.target.closest('[data-clear]')){S.dls=[];save();toast('Browsing data cleared','Settings');return}
     const op=e.target.closest('[data-open]');if(op){const k=op.dataset.open;if(k==='keys')showKeys();else if(k==='files')openApp('files');else if(k==='launcher')$('#launcherButton').click();else if(k==='diag')openApp('taskmgr');return}
     if(e.target.closest('[data-signout]')){lockScreen('signout');return}
+    if(e.target.closest('[data-wn]')){whatsNew(true);return}
+    if(e.target.closest('[data-blank]')){openBlank();return}
+    if(e.target.closest('[data-panic]')){panic();return}
+    const pk=e.target.closest('[data-pkey]');if(pk){pk.textContent='Press a key…';recordingKey=c=>{if(c){S.panicKey=c;save();toast('Panic key: '+keyLabel(c),'Settings')}draw()};return}
+    if(e.target.closest('[data-cksave]')){const ic=$('#ckI',b).value.trim();if(ic&&!/^(https?:|data:image\/)/i.test(ic)){toast('Icon must be an http(s) link','Settings');return}S.cloakT=$('#ckT',b).value.trim();S.cloakI=ic;save();applyCloak();toast('Cloak saved','Settings');return}
+    if(e.target.closest('[data-pnsave]')){let u=$('#pnU',b).value.trim();if(u&&!/^https?:\/\//i.test(u))u='https://'+u;try{if(u)new URL(u)}catch{toast('That isn’t a valid web address','Settings');return}S.panicUrl=u;save();$('#pnU',b).value=u;toast(u?'Panic site saved':'Panic site reset','Settings');return}
     if(e.target.closest('[data-update]')){toast('ChromeOS Webport is up to date','Settings');return}
     if(e.target.closest('#bn')){
       clearTimeout(bnT);bnT=setTimeout(()=>bnN=0,2000);
@@ -3164,7 +3175,7 @@ function appSettings(b,w,o){
     if(e.target.closest('[data-reset]')){const v=await ask('Type RESET to erase all data','','Erase');if(v==='RESET'){localStorage.removeItem(KEY);location.reload()}else if(v)toast('Nothing was erased')}
   });
   b.addEventListener('keydown',e=>{if((e.key==='Enter'||e.key===' ')&&e.target.matches('[data-open]')){e.preventDefault();e.target.click()}});
-  b.addEventListener('change',e=>{const k=e.target.dataset&&e.target.dataset.sel;if(k){S[k]=e.target.value;save();applyExtras();try{applyDev()}catch{}}});
+  b.addEventListener('change',e=>{const k=e.target.dataset&&e.target.dataset.sel;if(k){S[k]=e.target.value;save();applyExtras();try{applyDev()}catch{}if(k==='cloak')draw()}});
   b.addEventListener('input',e=>{
     const r=e.target.dataset.r;if(r){S[r]=+e.target.value;save();applySettings();return}
     if(e.target.matches('.cs-search input')){q=e.target.value.trim();draw()}
@@ -4287,7 +4298,7 @@ function devAction(k){
 
 /* ---- boot + sign-in (once per session, and again after a crash) ---- */
 const hashPw=async t=>{try{if(window.crypto&&crypto.subtle){const d=await crypto.subtle.digest('SHA-256',new TextEncoder().encode('webport:'+t));return [...new Uint8Array(d)].map(x=>x.toString(16).padStart(2,'0')).join('')}}catch{}let h=5381;for(const c of 'webport:'+t)h=((h<<5)+h+c.charCodeAt(0))|0;return 'x'+h};
-function afterBoot(){setTimeout(()=>toast('Right-click the desktop, or press Ctrl+L to search','Welcome'),500);setTimeout(todayReminder,3600)}
+function afterBoot(){if(S.seenVer!==OS_VER)setTimeout(whatsNew,600);else setTimeout(()=>toast('Right-click the desktop, or press Ctrl+L to search','Welcome'),500);setTimeout(todayReminder,3600)}
 function startupSequence(){
   let booted=false;try{booted=sessionStorage.getItem('booted')==='1'}catch{}
   if(booted)return afterBoot();
@@ -4318,6 +4329,64 @@ addEventListener('keydown',e=>{if(e.ctrlKey&&e.shiftKey&&e.key==='Escape'){e.pre
     if(i===seq.length){i=0;document.documentElement.classList.add('party');toast('Party mode unlocked. +30 lives.','Secret');setTimeout(()=>document.documentElement.classList.remove('party'),10000)}
   });
 })();
+
+/* ---- v2: tab cloak, panic key, What's New ---- */
+var OS_VER='2.0';
+var CLOAKS={'Google Classroom':['Classes','classroom.google.com'],'Google Docs':['Google Docs','docs.google.com'],'Google Drive':['My Drive - Google Drive','drive.google.com'],'Google':['Google','www.google.com'],'Canvas':['Dashboard','instructure.com'],'Clever':['Clever | Portal','clever.com'],'Khan Academy':['Khan Academy','khanacademy.org']};
+var REAL_TITLE=document.title;
+function topDoc(){try{if(top!==window&&top.document)return top.document}catch{}return null}
+function setTab(title,href){
+  for(const d of [document,topDoc()]){if(!d)continue;
+    d.title=title;let l=d.querySelector('link[rel~="icon"]');
+    if(href){if(!l){l=d.createElement('link');l.rel='icon';d.head.appendChild(l)}l.href=href}else if(l)l.remove()}
+}
+function cloakInfo(){
+  const c=S.cloak||'Off';if(c==='Off')return null;
+  if(c==='Custom')return S.cloakT||S.cloakI?[S.cloakT||'New Tab',S.cloakI||'']:null;
+  const p=CLOAKS[c];return p?[p[0],'https://www.google.com/s2/favicons?sz=32&domain='+p[1]]:null;
+}
+function applyCloak(){
+  if(!CLOAKS)return;
+  const i=cloakInfo(),away=document.hidden||cloakAway;
+  if(i&&(!S.cloakBlur||away))setTab(i[0],i[1]);else setTab(REAL_TITLE,'');
+}
+var cloakAway=false;addEventListener('blur',()=>setTimeout(()=>{cloakAway=!(document.activeElement&&document.activeElement.tagName==='IFRAME');applyCloak()}));addEventListener('focus',()=>{cloakAway=false;applyCloak()});document.addEventListener('visibilitychange',applyCloak);
+function openBlank(){
+  if(topDoc()){toast('Already running in a blank tab','Cloak');return}
+  const w=open('about:blank','_blank');
+  if(!w){toast('Pop-up blocked. Allow pop-ups for this page, then try again.','Cloak');return}
+  const d=w.document,i=cloakInfo();d.title=i?i[0]:'New Tab';
+  if(i&&i[1]){const l=d.createElement('link');l.rel='icon';l.href=i[1];d.head.appendChild(l)}
+  const f=d.createElement('iframe');f.src=location.href;f.allow='fullscreen; clipboard-read; clipboard-write; autoplay; microphone; camera';
+  f.style.cssText='position:fixed;inset:0;width:100%;height:100%;border:0';d.body.style.margin='0';d.body.appendChild(f);
+  location.replace(panicUrl());
+}
+function panicUrl(){return S.panicUrl||'https://classroom.google.com'}
+const comboOf=e=>{if(/^(Control|Shift|Alt|Meta|AltGraph|CapsLock)$/.test(e.key))return '';const k=e.key===' '?'Space':e.key.length===1?e.key.toUpperCase():e.key;return [e.ctrlKey&&'Ctrl',e.altKey&&'Alt',e.shiftKey&&e.key.length>1&&'Shift',e.metaKey&&'Meta',k].filter(Boolean).join('+')};
+function panicKey(){return S.panicKey??'`'}
+function keyLabel(k){return !k?'None':k==='`'?'` (backtick)':k}
+function panic(){
+  if(S.panicMute!==false){const stop=d=>{try{d.querySelectorAll('audio,video').forEach(m=>{m.muted=true;m.pause()});d.querySelectorAll('iframe').forEach(f=>{try{stop(f.contentDocument)}catch{}})}catch{}};stop(document)}
+  try{top.location.replace(panicUrl())}catch{location.replace(panicUrl())}
+}
+var recordingKey=null;
+addEventListener('keydown',e=>{
+  if(recordingKey){const c=comboOf(e);if(!c)return;e.preventDefault();e.stopImmediatePropagation();recordingKey(e.key==='Escape'?null:c);recordingKey=null;return}
+  const k=panicKey();if(!k||comboOf(e)!==k)return;
+  const typing=e.target.closest&&e.target.closest('input,textarea,select,[contenteditable=""],[contenteditable="true"]');
+  if(typing&&!/^(Ctrl|Alt|Meta)\+/.test(k)&&k.length===1)return;
+  e.preventDefault();e.stopImmediatePropagation();panic();
+},true);
+function whatsNew(force){
+  if(!force&&S.seenVer===OS_VER)return;S.seenVer=OS_VER;save();
+  const items=[['Claude in Terminal','Open Terminal and type <b>claude</b>. Use your own Anthropic API key. It’s saved only on this device.'],['Tab cloak','Make this tab look like Classroom, Docs, Drive and more. Turn it on in Settings → Cloak and panic.'],['Panic key','Press <b>`</b> to leave instantly. Change the key and where it goes in Settings.'],['Open in about:blank','Run the OS in a blank tab that keeps this address out of your history.']];
+  const m=document.createElement('div');m.className='modal';
+  m.innerHTML=`<div class="dialog wn"><div class="wn-hd"><span class="wn-v">v${OS_VER}</span><h3>What’s new in ChromeOS Webport</h3></div>${items.map(([t,d])=>`<div class="wn-i"><b>${t}</b><small>${d}</small></div>`).join('')}<div class="row"><button class="btn" data-s>Open Settings</button><button class="btn fill" data-c>Got it</button></div></div>`;
+  document.body.appendChild(m);const d=()=>m.remove();
+  $('[data-c]',m).onclick=d;$('[data-s]',m).onclick=()=>{d();openApp('settings',{page:'stealth'})};
+  m.addEventListener('pointerdown',e=>{if(e.target===m)d()});m.addEventListener('keydown',e=>{if(e.key==='Escape'){e.stopPropagation();d()}});$('[data-c]',m).focus();
+}
+applyCloak();
 
 /* ============================== clock / battery / boot ============================== */
 function tickClock(){
