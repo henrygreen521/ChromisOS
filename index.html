@@ -1774,7 +1774,9 @@ function appChat(b,w,o){
     st.state='connecting';drawConn();
     let ws;try{ws=new WebSocket(chatServer().replace(/^http/i,'ws')+'/ws')}catch(e){return retry()}
     st.ws=ws;
-    ws.onopen=()=>{ws.send(JSON.stringify({t:'hello',token:prof.token,name:prof.name,color:prof.color,admin:prof.admin||undefined}))};
+    ws.onopen=()=>{ws.send(JSON.stringify({t:'hello',token:prof.token,name:prof.name,color:prof.color,admin:prof.admin||undefined}));
+      /* keepalive: networks drop quiet connections; the server answers this without waking up */
+      clearInterval(st.ka);st.ka=setInterval(()=>{if(st.ws!==ws||ws.readyState!==1||!b.isConnected)return clearInterval(st.ka);ws.send('{"t":"ping"}')},30000)};
     ws.onmessage=e=>{let m;try{m=JSON.parse(e.data)}catch{return}handle(m)};
     ws.onclose=ev=>{if(st.ws!==ws)return;st.state='off';st.you=st.you&&{...st.you};drawConn();if(ev.code===4003)return;retry()};
     ws.onerror=()=>{};
