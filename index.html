@@ -4482,7 +4482,7 @@ addEventListener('keydown',e=>{
 },true);
 function whatsNew(force){
   if(!force&&S.seenVer===OS_VER)return;S.seenVer=OS_VER;save();
-  const items=[['Claude in Terminal','Open Terminal and type <b>claude</b>. Use your own Anthropic API key. It’s saved only on this device.'],['Tab cloak','Make this tab look like Classroom, Docs, Drive and more. Turn it on in Settings → Cloak and panic.'],['Panic key','Press <b>`</b> to leave instantly. Change the key and where it goes in Settings.'],['Open in about:blank','Run the OS in a blank tab that keeps this address out of your history.']];
+  const items=[['Chat is back','Talk with everyone in #general, #games, #help and #media. Pick a name and color, then start chatting.'],['Claude in Terminal','Open Terminal and type <b>claude</b>. Use your own Anthropic API key. It’s saved only on this device.'],['Tab cloak','Make this tab look like Classroom, Docs, Drive and more. Turn it on in Settings → Cloak and panic.'],['Panic key','Press <b>`</b> to leave instantly. Change the key and where it goes in Settings.'],['Open in about:blank','Run the OS in a blank tab that keeps this address out of your history.']];
   const m=document.createElement('div');m.className='modal';
   m.innerHTML=`<div class="dialog wn"><div class="wn-hd"><span class="wn-v">v${OS_VER}</span><h3>What’s new in ChromeOS Webport</h3></div>${items.map(([t,d])=>`<div class="wn-i"><b>${t}</b><small>${d}</small></div>`).join('')}<div class="row"><button class="btn" data-s>Open Settings</button><button class="btn fill" data-c>Got it</button></div></div>`;
   document.body.appendChild(m);const d=()=>m.remove();
