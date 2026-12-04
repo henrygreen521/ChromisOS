@@ -1,2 +1,2 @@
 # ChromisOS
-Chromeos style proxy service 90% vibecoded btw
+A web-based ChromeOS desktop environment with a built-in proxied browser. 90% vibecoded btw
