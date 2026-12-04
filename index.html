@@ -1598,8 +1598,27 @@ IC.chat='<defs><linearGradient id="chg" x1="0" y1="0" x2="1" y2="1"><stop offset
 APPS.chat={name:'Chat',w:1040,h:680,render:appChat,onreopen:(w,o)=>{if(o&&o.ch&&w.openChannel)w.openChannel(o.ch)}};
 if(!S.chatPinned){const p=pins();if(!p.includes('chat'))p.push('chat');S.chatPinned=1;save()}
 
-const CHAT_DEFAULT_SERVER='https://mc-iqyjw044bt.bunny.run';
-const chatServer=()=>(localStorage.getItem('chatServer')||CHAT_DEFAULT_SERVER).replace(/\/+$/,'');
+/* Chat runs on Supabase: one WebSocket for live updates, small RPC calls for the rest (see chat-setup.sql) */
+const SB_URL='https://ymqloybclwcxjgkxrjqx.supabase.co',SB_KEY='sb_publishable_CtBJTnagAIewKlR0gWu9uA_21MXsdMH';
+const sbAuth={
+  load(){try{return JSON.parse(localStorage.getItem('chatAuth')||'null')}catch{return null}},
+  save(a){localStorage.setItem('chatAuth',JSON.stringify(a))},
+  uid(){try{return JSON.parse(atob(this.load().at.split('.')[1].replace(/-/g,'+').replace(/_/g,'/'))).sub}catch{return ''}},
+  async call(path,body){const r=await fetch(SB_URL+'/auth/v1/'+path,{method:'POST',headers:{apikey:SB_KEY,'content-type':'application/json'},body:JSON.stringify(body)});const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.msg||j.error_description||j.message||'Sign-in failed ('+r.status+')');return {at:j.access_token,rt:j.refresh_token,exp:Date.now()+(j.expires_in||3600)*1000}},
+  _p:null,
+  token(){return this._p||(this._p=this._token().finally(()=>this._p=null))},
+  async _token(){let a=this.load();if(a&&a.exp-Date.now()>120000)return a.at;
+    if(a&&a.rt){try{a=await this.call('token?grant_type=refresh_token',{refresh_token:a.rt});this.save(a);return a.at}catch(e){if(!/refresh|token|not found|revoked/i.test(e.message))throw e}}
+    a=await this.call('signup',{data:{}});this.save(a);return a.at}
+};
+async function sbRpc(fn,args){
+  const at=await sbAuth.token();
+  const r=await fetch(SB_URL+'/rest/v1/rpc/'+fn,{method:'POST',headers:{apikey:SB_KEY,authorization:'Bearer '+at,'content-type':'application/json'},body:JSON.stringify(args||{})});
+  const tx=await r.text();let j=null;try{j=tx?JSON.parse(tx):null}catch{}
+  if(!r.ok)throw new Error((j&&j.message)||'Chat error '+r.status);return j;
+}
+try{['chatCache','chatServer'].forEach(k=>localStorage.removeItem(k))}catch{}
+const chatFileUrl=id=>SB_URL+'/storage/v1/object/public/chat/'+String(id).split('/').map(encodeURIComponent).join('/');
 const chatProfile=()=>{try{return JSON.parse(localStorage.getItem('chatProfile')||'null')}catch{return null}};
 const chatSaveProfile=p=>localStorage.setItem('chatProfile',JSON.stringify(p));
 const chatToken=()=>{const a=new Uint8Array(24);crypto.getRandomValues(a);return [...a].map(x=>x.toString(16).padStart(2,'0')).join('')};
@@ -1623,11 +1642,13 @@ function appChat(b,w,o){
   b.style.containerType='inline-size';
   let prof=chatProfile();
   const st={ws:null,state:'off',you:null,channels:[{id:'general',name:'general',topic:'Talk about anything'},{id:'games',name:'games',topic:'Games, scores and invites'},{id:'help',name:'help',topic:'Questions about ChromisOS'},{id:'media',name:'media',topic:'Pictures, clips and files'}],
-    msgs:{},more:{},online:[],typing:{},unread:{},cur:(o&&o.ch)||localStorage.getItem('chatChannel')||'general',retry:0,persist:false,maxFile:10*1048576,fileDays:7,
+    msgs:{},more:{},online:[],typing:{},unread:{},cur:(o&&o.ch)||localStorage.getItem('chatChannel')||'general',retry:0,persist:false,maxFile:5*1048576,fileDays:7,since:localStorage.getItem('chatCache2')?+(localStorage.getItem('chatSince')||0):0,pres:{},
     pend:[],reply:null,editing:null,showMembers:localStorage.getItem('chatMembers')!=='0',filter:'',loadingMore:false,lastNotif:{},closed:false,timer:0};
+  const CH_N={general:1,games:2,help:3,media:4},CH_ID=['','general','games','help','media'];
+  let people={};try{people=JSON.parse(localStorage.getItem('chatPeople')||'{}')}catch{}
   /* saved chats: the newest 150 messages of each channel stay on this device */
-  try{const c=JSON.parse(localStorage.getItem('chatCache')||'{}');for(const k in c)st.msgs[k]=c[k]}catch{}
-  let cacheT;const cacheSave=()=>{clearTimeout(cacheT);cacheT=setTimeout(()=>{const c={};for(const k in st.msgs)c[k]=st.msgs[k].slice(-150);try{localStorage.setItem('chatCache',JSON.stringify(c))}catch{try{for(const k in c)c[k]=c[k].slice(-50);localStorage.setItem('chatCache',JSON.stringify(c))}catch{}}},800)};
+  try{const c=JSON.parse(localStorage.getItem('chatCache2')||'{}');for(const k in c)st.msgs[k]=c[k]}catch{}
+  let cacheT;const cacheSave=()=>{clearTimeout(cacheT);cacheT=setTimeout(()=>{const c={};for(const k in st.msgs)c[k]=st.msgs[k].slice(-150);try{localStorage.setItem('chatCache2',JSON.stringify(c))}catch{try{for(const k in c)c[k]=c[k].slice(-50);localStorage.setItem('chatCache2',JSON.stringify(c))}catch{}}},800)};
 
   b.innerHTML=`<div class="chat">
     <aside class="ch-side"><div class="ch-srv"><span class="ch-srvic">${icon('chat',28)}</span><b>ChromisOS</b><span class="ch-conn" title="Connection"></span></div>
@@ -1645,14 +1666,14 @@ function appChat(b,w,o){
           <button class="ch-ib" data-emoji title="Emoji" aria-label="Emoji">${ci('smile',20)}</button>
           <button class="ch-ib ch-send" data-send title="Send (Enter)" aria-label="Send">${ci('send',19)}</button></div>
         <input type="file" multiple hidden></div>
-      <div class="ch-drop hidden"><div>${ci('upload',40)}<b>Drop to upload</b><small>Up to 10 MB per file</small></div></div></main>
+      <div class="ch-drop hidden"><div>${ci('upload',40)}<b>Drop to upload</b><small>Up to 5 MB per file</small></div></div></main>
     <aside class="ch-members"></aside>
     <div class="ch-welcome hidden"></div><div class="ch-pop hidden"></div><div class="ch-lb hidden"></div></div>`;
   const R=$('.chat',b),list=$('.ch-list',b),ta=$('.ch-compose textarea',b),fileIn=$('.ch-compose input[type=file]',b),pop=$('.ch-pop',b);
   R.classList.toggle('nomem',!st.showMembers);
 
   /* ---------- helpers ---------- */
-  const fileUrl=f=>chatServer()+'/f/'+f.id+'/'+encodeURIComponent(f.name||'file');
+  const fileUrl=f=>chatFileUrl(f.id);
   const isMine=m=>st.you&&m.uid===st.you.uid;
   const tm=t=>new Date(t).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'});
   const dayKey=t=>new Date(t).toDateString();
@@ -1749,7 +1770,7 @@ function appChat(b,w,o){
   function drawConn(){
     const s=st.state,bn=$('.ch-banner',b),dot=$('.ch-conn',b);dot.className='ch-conn '+s;dot.title=s==='on'?'Connected':s==='connecting'?'Connecting…':'Offline';
     if(s==='on')bn.classList.add('hidden');
-    else{bn.classList.remove('hidden');bn.innerHTML=s==='connecting'?'<span class="ch-spin"></span>Connecting to chat…':`Can’t reach the chat server — showing saved messages. <button data-retry>Retry now</button>`}
+    else{bn.classList.remove('hidden');bn.innerHTML=s==='connecting'?'<span class="ch-spin"></span>Connecting to chat…':SB_URL.startsWith('https:')?`Can’t reach chat — showing saved messages. <button data-retry>Retry now</button>`:'Chat isn’t set up yet.'}
     drawMe();
   }
   function drawTyping(){
@@ -1768,21 +1789,97 @@ function appChat(b,w,o){
   }
   const drawAll=()=>{drawChans();drawHead();drawList(true);drawMembers();drawConn();drawTyping();drawCtx();drawPend()};
 
-  /* ---------- connection ---------- */
+  /* ---------- connection: Supabase realtime (one WebSocket) + RPC ---------- */
+  const decode=a=>{const [id,c,n,t,x,r,rn,rx,e,d,f,k]=a,p=people[n]||['someone','#6c7bff'];
+    return {id:String(id),ch:CH_ID[c]||'general',uid:String(n),name:p[0],color:p[1],text:x,at:t*1000,edited:e?e*1000:undefined,deleted:d||undefined,
+      files:f?f.map(z=>({id:z.u,name:z.n,type:z.t||'',size:z.s||0})):undefined,
+      react:k?Object.fromEntries(Object.entries(k).map(([q,v])=>[q,v.map(String)])):undefined,
+      reply:r?{id:String(r),uid:String(rn),name:(people[rn]||['someone'])[0],text:rx||''}:undefined}};
+  const savePeople=()=>{try{localStorage.setItem('chatPeople',JSON.stringify(people))}catch{}};
+  const setSince=v=>{if(v>st.since){st.since=v;localStorage.setItem('chatSince',v)}};
+  function repaint(){for(const k in st.msgs)for(const m of st.msgs[k]){const p=people[m.uid];if(p){m.name=p[0];m.color=p[1]}if(m.reply&&people[m.reply.uid])m.reply.name=people[m.reply.uid][0]}}
+  async function needPeople(ns){ns=[...new Set(ns.filter(Boolean))].filter(n=>!people[n]);if(!ns.length)return;try{for(const [n,nm,c,a] of await sbRpc('people',{p_ns:ns}))people[n]=[nm,c,a];savePeople();repaint()}catch{}}
+  function upsert(x){const L=st.msgs[x.ch]=st.msgs[x.ch]||[],i=L.findIndex(y=>y.id===x.id);if(i>=0){L[i]=x;return}let j=L.length;while(j>0&&(L[j-1]._pending||+L[j-1].id>+x.id))j--;L.splice(j,0,x)}
+  const onlineList=()=>Object.values(st.pres).map(m=>m[0]).filter(Boolean).map(m=>({uid:String(m.n),name:m.name,color:m.color,admin:!!m.a}));
+  const track=()=>st.push&&st.push('presence',{type:'presence',event:'track',payload:{n:+st.you.uid,name:prof.name,color:prof.color,a:st.you.admin?1:0}});
+  function hangup(){st.gen=(st.gen||0)+1;clearInterval(st.hb);const ws=st.ws;st.ws=null;st.push=null;try{ws&&ws.close(1000)}catch{}}
   function connect(){
     if(st.closed||!prof)return;
-    clearTimeout(st.timer);
-    try{st.ws&&st.ws.close()}catch{}
+    clearTimeout(st.timer);hangup();st.sleeping=false;
+    if(!SB_URL.startsWith('https:')){st.state='off';drawConn();return}
     st.state='connecting';drawConn();
-    let ws;try{ws=new WebSocket(chatServer().replace(/^http/i,'ws')+'/ws')}catch(e){return retry()}
-    st.ws=ws;
-    ws.onopen=()=>{ws.send(JSON.stringify({t:'hello',token:prof.token,name:prof.name,color:prof.color,admin:prof.admin||undefined}))};
-    ws.onmessage=e=>{let m;try{m=JSON.parse(e.data)}catch{return}handle(m)};
-    ws.onclose=ev=>{if(st.ws!==ws)return;st.state='off';st.you=st.you&&{...st.you};drawConn();if(ev.code===4003)return;retry()};
-    ws.onerror=()=>{};
+    const my=st.gen,alive=()=>my===st.gen&&!st.closed;
+    (async()=>{
+      let at;
+      try{
+        at=await sbAuth.token();
+        const [n,a,banned]=await sbRpc('set_profile',{p_name:prof.name,p_color:prof.color});
+        if(!alive())return;
+        if(banned){st.closed=true;st.state='off';drawConn();return toast('You are banned from chat','Chat')}
+        st.you={uid:String(n),name:prof.name,color:prof.color,admin:a};people[n]=[prof.name,prof.color,a];savePeople();
+      }catch(e){if(alive()){st.state='off';drawConn();retry()}return}
+      const ws=new WebSocket(SB_URL.replace(/^http/i,'ws')+'/realtime/v1/websocket?apikey='+encodeURIComponent(SB_KEY)+'&vsn=1.0.0');
+      let ref=1;st.ws=ws;st.pres={};
+      const push=(event,payload,topic='realtime:chat')=>{if(ws.readyState!==1)return false;const o={topic,event,payload,ref:String(++ref)};if(topic!=='phoenix')o.join_ref='1';ws.send(JSON.stringify(o));return true};
+      ws.onopen=()=>{
+        ws.send(JSON.stringify({topic:'realtime:chat',event:'phx_join',payload:{config:{broadcast:{self:false,ack:false},presence:{key:st.you.uid},private:true},access_token:at},ref:'1',join_ref:'1'}));
+        st.hb=setInterval(async()=>{push('heartbeat',{},'phoenix');try{const t=await sbAuth.token();if(t!==at){at=t;push('access_token',{access_token:t})}}catch{}},25000);
+      };
+      ws.onmessage=e=>{let m;try{m=JSON.parse(e.data)}catch{return}const p=m.payload||{};
+        if(m.event==='phx_reply'&&m.ref==='1'){if(p.status==='ok'){st.push=push;ready()}else ws.close()}
+        else if(m.event==='broadcast')live(p.event,p.payload||{});
+        else if(m.event==='presence_state'){st.pres={};for(const k in p)st.pres[k]=p[k].metas||[];handle({t:'online',users:onlineList()})}
+        else if(m.event==='presence_diff'){for(const k in p.leaves||{})delete st.pres[k];for(const k in p.joins||{})st.pres[k]=p.joins[k].metas||[];handle({t:'online',users:onlineList()})}
+        else if(m.event==='phx_error'||m.event==='phx_close'||(m.event==='system'&&p.status==='error'))ws.close();
+      };
+      ws.onclose=()=>{if(st.ws!==ws)return;clearInterval(st.hb);st.ws=null;st.push=null;st.state='off';drawConn();if(!st.sleeping)retry()};
+      ws.onerror=()=>{};
+      async function ready(){
+        st.retry=0;track();
+        try{
+          const s=await sbRpc('sync',{p_since:st.since});if(!alive())return;
+          if(s.m.length>=300)for(const k in st.msgs)st.msgs[k]=st.msgs[k].filter(x=>x._pending);
+          await needPeople(s.m.flatMap(a=>[a[2],a[6]]));
+          for(const a of s.m)upsert(decode(a));
+          setSince(s.n-5);
+        }catch{}
+        for(const c of st.channels)if(st.more[c.id]===undefined)st.more[c.id]=(st.msgs[c.id]||[]).filter(x=>!x._pending).length>=50;
+        st.state='on';old_resend();cacheSave();drawAll();
+      }
+    })();
+  }
+  async function live(ev,p){
+    const d=p.d;if(!d)return;
+    if(ev==='m'){
+      if(!people[d[2]]||(d[6]&&!people[d[6]]))await needPeople([d[2],d[6]]);
+      const x=decode(d),L=st.msgs[x.ch]||[],real=L.filter(y=>!y._pending);setSince((d[12]||0)-5);
+      if(L.some(y=>y.id===x.id))handle({t:'update',msg:x});
+      else if(!real.length||+x.id>+real.at(-1).id)handle({t:'msg',msg:x});
+      else{upsert(x);cacheSave();if(x.ch===st.cur)drawList()}
+    }
+    else if(ev==='p'){const [n,nm,c,a]=d;people[n]=[nm,c,a];savePeople();repaint();if(st.you&&st.you.uid===String(n))st.you={...st.you,name:nm,color:c,admin:a};drawList();drawMe()}
+    else if(ev==='y'){const [n,c]=d,u=people[n];if(u&&CH_ID[c])handle({t:'typing',ch:CH_ID[c],uid:String(n),name:u[0]})}
   }
   function retry(){if(st.closed)return;const d=Math.min(30000,1000*Math.pow(2,st.retry++))+Math.random()*500;st.timer=setTimeout(connect,d)}
-  const sendWs=o=>{if(st.ws&&st.ws.readyState===1){st.ws.send(JSON.stringify(o));return true}return false};
+  const sendWs=o=>{
+    if(st.state!=='on')return false;
+    const fail=e=>toast(e.message,'Chat');
+    switch(o.t){
+      case 'send':sbRpc('send_msg',{p_c:CH_N[o.ch]||1,p_x:o.text||'',p_r:o.reply?+o.reply:null,p_f:o.files&&o.files.length?o.files:null}).then(id=>handle({t:'ack',nonce:o.nonce,id:String(id)}),e=>{fail(e);for(const k in st.msgs){const i=st.msgs[k].findIndex(y=>y._nonce===o.nonce);if(i>=0){st.msgs[k].splice(i,1);if(k===st.cur)drawList()}}});break;
+      case 'edit':sbRpc('edit_msg',{p_id:+o.id,p_x:o.text}).catch(fail);break;
+      case 'del':sbRpc('del_msg',{p_id:+o.id}).catch(fail);break;
+      case 'react':sbRpc('react',{p_id:+o.id,p_e:o.e}).catch(fail);break;
+      case 'ban':sbRpc('ban',{p_n:+o.uid}).then(()=>toast('Banned','Chat'),fail);break;
+      case 'more':sbRpc('older',{p_c:CH_N[o.ch],p_before:+o.before}).then(async L=>{await needPeople(L.flatMap(a=>[a[2],a[6]]));handle({t:'history',ch:o.ch,msgs:L.map(decode),done:L.length<50})},e=>{st.loadingMore=false;fail(e)});break;
+      case 'profile':sbRpc('set_profile',{p_name:o.name,p_color:o.color}).then(track,fail);break;
+      case 'typing':break; /* no typing pings: each one costs a database check */
+    }
+    return true;
+  };
+  /* hidden for 2 minutes: hang up; reconnect (and catch up) when it's visible again */
+  let sleepT=0;
+  const onHide=()=>{clearTimeout(sleepT);if(document.hidden){sleepT=setTimeout(()=>{if(document.hidden&&st.ws){st.sleeping=true;hangup();st.state='off';drawConn()}},120000)}else if(st.sleeping){st.sleeping=false;st.retry=0;connect()}};
+  document.addEventListener('visibilitychange',onHide);
   function handle(m){
     switch(m.t){
       case 'welcome':
@@ -1816,7 +1913,8 @@ function appChat(b,w,o){
       case 'notice':toast(m.text,'Chat');break;
     }
   }
-  function old_resend(){for(const k in st.msgs)for(const p of st.msgs[k])if(p._pending&&!p._ack)sendWs({t:'send',ch:p.ch,text:p.text,reply:p.reply&&p.reply.id,files:(p.files||[]).map(f=>f.id),nonce:p._nonce})}
+  const packFiles=fs=>(fs||[]).map(f=>({u:f.id,n:f.name,t:f.type,s:f.size}));
+  function old_resend(){for(const k in st.msgs)for(const p of st.msgs[k])if(p._pending&&!p._ack)sendWs({t:'send',ch:p.ch,text:p.text,reply:p.reply&&p.reply.id,files:packFiles(p.files),nonce:p._nonce})}
   function maybeNotify(x,viewing){
     if(viewing||(prof&&prof.notify===false))return;
     const re=mentionRe(),men=re&&re.test(x.text||''),now=Date.now();
@@ -1838,20 +1936,32 @@ function appChat(b,w,o){
     const nonce=Math.random().toString(36).slice(2);
     const p={id:'p'+nonce,_pending:1,_nonce:nonce,ch:st.cur,uid:st.you?st.you.uid:'',name:(st.you||prof).name,color:(st.you||prof).color,text,at:Date.now(),files:files.length?files:undefined,reply:st.reply?{id:st.reply.id,uid:st.reply.uid,name:st.reply.name,text:st.reply.text}:undefined};
     (st.msgs[st.cur]=st.msgs[st.cur]||[]).push(p);
-    sendWs({t:'send',ch:st.cur,text,reply:st.reply&&st.reply.id,files:files.map(f=>f.id),nonce});
+    sendWs({t:'send',ch:st.cur,text,reply:st.reply&&st.reply.id,files:packFiles(files),nonce});
     st.reply=null;st.pend=[];ta.value='';autosize();drawCtx();drawPend();drawList(true);
     if(st.state!=='on')toast('You’re offline — it will send when you reconnect','Chat');
   }
-  function upload(file){
-    if(file.size>st.maxFile){toast(`${file.name} is bigger than ${fmtSize(st.maxFile)}`,'Chat');return}
-    const x={name:file.name||'file',size:file.size,type:file.type||'',prog:0,id:null,err:null,thumb:null};
-    if(/^image\//.test(file.type)&&file.size<8*1048576)x.thumb=URL.createObjectURL(file);
+  async function shrink(file){
+    if(!/^image\/(png|jpeg|webp|bmp)$/.test(file.type)||file.size<200*1024)return file;
+    try{const bm=await createImageBitmap(file),k=Math.min(1,1600/Math.max(bm.width,bm.height)),cv=document.createElement('canvas');
+      cv.width=Math.round(bm.width*k);cv.height=Math.round(bm.height*k);cv.getContext('2d').drawImage(bm,0,0,cv.width,cv.height);
+      const bl=await new Promise(r=>cv.toBlob(r,'image/webp',.8));
+      if(bl&&bl.size<file.size)return new File([bl],(file.name||'image').replace(/\.\w+$/,'')+'.webp',{type:'image/webp'})}catch{}
+    return file;
+  }
+  async function upload(file0){
+    if(!st.you||st.state!=='on')return toast('Connect to chat first','Chat');
+    const x={name:file0.name||'file',size:file0.size,type:file0.type||'',prog:0,id:null,err:null,thumb:null};
+    if(/^image\//.test(file0.type)&&file0.size<8*1048576)x.thumb=URL.createObjectURL(file0);
     st.pend.push(x);drawPend();
+    const file=await shrink(file0);x.name=file.name||x.name;x.size=file.size;x.type=file.type||'application/octet-stream';
+    if(file.size>st.maxFile){x.err='Bigger than '+fmtSize(st.maxFile);return drawPend()}
+    let at;try{at=await sbAuth.token()}catch{x.err='Not signed in';return drawPend()}
+    const path=sbAuth.uid()+'/'+Date.now().toString(36)+Math.random().toString(36).slice(2,6)+'-'+x.name.replace(/[^\w.\-]+/g,'_').slice(-60);
     const xhr=new XMLHttpRequest();x.xhr=xhr;
-    xhr.open('POST',chatServer()+'/upload?name='+encodeURIComponent(x.name));
-    xhr.setRequestHeader('x-chat-token',prof.token);
+    xhr.open('POST',SB_URL+'/storage/v1/object/chat/'+path);
+    xhr.setRequestHeader('authorization','Bearer '+at);xhr.setRequestHeader('apikey',SB_KEY);xhr.setRequestHeader('content-type',x.type);xhr.setRequestHeader('x-upsert','false');
     xhr.upload.onprogress=e=>{if(e.lengthComputable){x.prog=e.loaded/e.total;drawPend()}};
-    xhr.onload=()=>{let r={};try{r=JSON.parse(xhr.responseText)}catch{}if(xhr.status===200&&r.id){x.id=r.id;x.type=r.type;x.size=r.size}else x.err=r.error||'Upload failed';drawPend()};
+    xhr.onload=()=>{if(xhr.status===200)x.id=path;else{let r={};try{r=JSON.parse(xhr.responseText)}catch{}x.err=r.message||r.error||'Upload failed'}drawPend()};
     xhr.onerror=()=>{x.err='Upload failed';drawPend()};
     xhr.send(file);
   }
@@ -1880,9 +1990,7 @@ function appChat(b,w,o){
     pop.innerHTML=`<h3>Chat settings</h3><label>Username<input id="chn" maxlength="24" value="${esc(p.name)}"></label>
       <div class="ch-sw">${CHAT_COLORS.map(c=>`<button data-col="${c}" style="--c:${c}" class="${c===p.color?'on':''}" aria-label="Color ${c}"></button>`).join('')}</div>
       <label class="ch-chk"><input type="checkbox" id="chnot" ${p.notify===false?'':'checked'}> Notifications for new messages</label>
-      <details><summary>Advanced</summary><label>Admin key<input id="chadm" type="password" value="" placeholder="${p.admin?'Saved — enter a new one to replace':'Only for ChromisOS admins'}" autocomplete="off"></label>
-      <label>Server<input id="chsrv" value="${esc(localStorage.getItem('chatServer')||'')}" placeholder="${esc(CHAT_DEFAULT_SERVER)}" spellcheck="false"></label>
-      <button class="ch-lnk" data-clearcache>Clear saved chats on this device</button><button class="ch-lnk dng" data-logout>Log out of chat</button></details>
+      <details><summary>Advanced</summary><button class="ch-lnk" data-clearcache>Clear saved chats on this device</button><button class="ch-lnk dng" data-logout>Log out of chat</button></details>
       <div class="ch-acts"><button data-popx>Cancel</button><button class="pri" data-saveset>Save</button></div>`;
     pop.style.left='12px';pop.style.top='auto';pop.style.bottom='64px';pop._col=p.color;
   }
@@ -1923,7 +2031,7 @@ function appChat(b,w,o){
       <input id="chwn" maxlength="24" placeholder="Username" spellcheck="false" autocomplete="off">
       <div class="ch-sw">${CHAT_COLORS.map(c=>`<button data-wcol="${c}" style="--c:${c}" class="${c===col?'on':''}" aria-label="Color ${c}"></button>`).join('')}</div>
       <small class="ch-werr"></small><button class="ch-wgo" disabled>Join chat</button>
-      <p class="ch-wfine">Be nice. Messages and files are visible to everyone in the chat. Files are kept for 7 days.</p></div>`;
+      <p class="ch-wfine">Be nice. Messages, pictures and files are visible to everyone in the chat. Files can be up to 5 MB.</p></div>`;
     const inp=$('#chwn',wl),go=$('.ch-wgo',wl),prev=()=>{$('.ch-wprev',wl).innerHTML=av(inp.value||'?',col,56);go.disabled=inp.value.trim().length<2};
     inp.oninput=prev;
     wl.onclick=e=>{const c=e.target.closest('[data-wcol]');if(c){col=c.dataset.wcol;$$('[data-wcol]',wl).forEach(x=>x.classList.toggle('on',x===c));prev()}};
@@ -1958,17 +2066,12 @@ function appChat(b,w,o){
       const em=t.closest('[data-e]');if(em&&pop._pick){pop._pick(em.dataset.e);closePop();return}
       const col=t.closest('[data-col]');if(col){pop._col=col.dataset.col;$$('[data-col]',pop).forEach(x=>x.classList.toggle('on',x===col));return}
       if(t.closest('[data-popx]'))return closePop();
-      if(t.closest('[data-clearcache]')){localStorage.removeItem('chatCache');toast('Saved chats cleared from this device','Chat');return}
-      if(t.closest('[data-logout]')){sure('Log out of chat? You’ll pick a username again next time.','Log out').then(ok=>{if(!ok)return;localStorage.removeItem('chatProfile');localStorage.removeItem('chatCache');prof=null;st.you=null;st.closed=true;try{st.ws&&st.ws.close()}catch{}closePop();st.closed=false;st.msgs={};st.state='off';drawAll();welcome()});return}
+      if(t.closest('[data-clearcache]')){localStorage.removeItem('chatCache2');localStorage.removeItem('chatSince');st.since=0;toast('Saved chats cleared from this device','Chat');return}
+      if(t.closest('[data-logout]')){sure('Log out of chat? You’ll pick a username again next time.','Log out').then(ok=>{if(!ok)return;['chatProfile','chatCache2','chatSince','chatAuth','chatPeople'].forEach(k=>localStorage.removeItem(k));people={};st.since=0;prof=null;st.you=null;st.closed=true;hangup();closePop();st.closed=false;st.msgs={};st.state='off';drawAll();welcome()});return}
       if(t.closest('[data-saveset]')){
         const n=$('#chn',pop).value.replace(/\s+/g,' ').trim();if(n.length<2)return toast('Use at least 2 characters','Chat');
-        const adm=$('#chadm',pop).value.trim(),srv=$('#chsrv',pop).value.trim().replace(/\/+$/,'');
-        const srvChanged=(localStorage.getItem('chatServer')||'')!==srv;
-        if(srv&&!/^https:\/\/\S+$/i.test(srv)&&!/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(srv))return toast('Server must start with https://','Chat');
-        prof={...prof,name:n.slice(0,24),color:pop._col,notify:$('#chnot',pop).checked};if(adm)prof.admin=adm;chatSaveProfile(prof);
-        if(srv)localStorage.setItem('chatServer',srv);else localStorage.removeItem('chatServer');
-        closePop();drawMe();
-        if(adm||srvChanged){st.retry=0;connect()}else sendWs({t:'profile',name:prof.name,color:prof.color});
+        prof={...prof,name:n.slice(0,24),color:pop._col,notify:$('#chnot',pop).checked};chatSaveProfile(prof);
+        closePop();drawMe();sendWs({t:'profile',name:prof.name,color:prof.color});
         return;
       }
       return;
@@ -2006,7 +2109,7 @@ function appChat(b,w,o){
   b.addEventListener('keydown',e=>{if(e.key==='Escape'){if(!$('.ch-lb',b).classList.contains('hidden'))$('.ch-lb',b).classList.add('hidden');closePop()}});
   const onVis=()=>{if(!document.hidden&&active===w&&st.unread[st.cur]){st.unread[st.cur]=0;drawChans()}};
   document.addEventListener('visibilitychange',onVis);const fv=setInterval(onVis,1500);
-  w.cleanup.push(()=>{st.closed=true;clearTimeout(st.timer);clearInterval(fv);document.removeEventListener('visibilitychange',onVis);try{st.ws&&st.ws.close(1000)}catch{};st.pend.forEach(x=>x.thumb&&URL.revokeObjectURL(x.thumb))});
+  w.cleanup.push(()=>{st.closed=true;clearTimeout(st.timer);clearInterval(fv);document.removeEventListener('visibilitychange',onVis);hangup();clearTimeout(sleepT);document.removeEventListener('visibilitychange',onHide);st.pend.forEach(x=>x.thumb&&URL.revokeObjectURL(x.thumb))});
 
   drawAll();
   if(!prof)welcome();else connect();
