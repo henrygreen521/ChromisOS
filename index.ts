@@ -1,0 +1,726 @@
+// Supabase Edge Function: generic CORS proxy with HTML/CSS rewriting
+// Usage: https://<project-ref>.supabase.co/functions/v1/proxy?url=<encoded target URL>
+// (or send the target in an `x-target-url` header)
+// Add &raw=1 to skip rewriting and get the response untouched.
+// Add &json=1 to get mirror redirects as JSON ({ "redirect": "..." }) instead of a redirecting page.
+//
+// Deploy with --no-verify-jwt, otherwise <img>/<link>/<script> tags (which
+// can't send an Authorization/apikey header) get a 401:
+//   supabase functions deploy proxy --no-verify-jwt
+//
+// Optional secrets (supabase secrets set NAME=value):
+//   ALLOWED_ORIGINS   comma-separated origins allowed to call the proxy (default "*")
+//                     (add "null" if you render pages in a srcdoc/sandboxed iframe)
+//   ALLOWED_HOSTS     comma-separated target hostnames allowed (default: any public host)
+//   PROXY_KEY         if set, callers must send header `x-proxy-key: <value>`
+//   PROXY_PUBLIC_URL  public URL of this function, if auto-detection is wrong
+//   MAX_ATTEMPTS      how many browser identities to try when a site returns 403/406/503 (default 4)
+//   UPSTREAM_PROXY    optional http(s) proxy URL (e.g. residential) used as a last-resort retry
+//   CHROME_VERSION / FIREFOX_VERSION  major versions used in the spoofed User-Agent
+//   REDIRECTS         extra mirrors, e.g. "youtube.com=https://your-invidious.example,host2=https://other.example"
+//
+// YouTube: set  REDIRECTS="youtube.com=https://YOUR-INVIDIOUS-INSTANCE"
+//   youtube.com, m./music.youtube.com, youtu.be and youtube-nocookie.com all go to that mirror.
+//
+// Callers may also send: x-forward-cookie (cookies for the target), x-forward-authorization
+
+const ALLOWED_ORIGINS = list(Deno.env.get("ALLOWED_ORIGINS") ?? "*");
+const ALLOWED_HOSTS = list(Deno.env.get("ALLOWED_HOSTS") ?? "");
+const PROXY_KEY = Deno.env.get("PROXY_KEY") ?? "";
+const MAX_REDIRECTS = 5;
+const TIMEOUT_MS = 25_000;
+
+// Sites that should be opened from their own mirror instead of being proxied.
+// Extra entries via secret: REDIRECTS="host=https://mirror.example,host2=https://other.example"
+const REDIRECTS: Record<string, string> = {
+  "tboi.online": "https://tboi.henrymance521.workers.dev",
+};
+for (const pair of (Deno.env.get("REDIRECTS") ?? "").split(",")) {
+  const i = pair.indexOf("=");
+  if (i > 0) REDIRECTS[pair.slice(0, i).trim().toLowerCase()] = pair.slice(i + 1).trim().replace(/\/+$/, "");
+}
+
+// Sites that are fetched THROUGH the proxy from a mirror (the browser never talks to the mirror).
+// Extra entries via secret: MIRRORS="host=https://mirror.example"
+const MIRRORS: Record<string, string> = {
+  "youtube.com": "https://inv.nadeko.net",
+};
+for (const pair of (Deno.env.get("MIRRORS") ?? "").split(",")) {
+  const i = pair.indexOf("=");
+  if (i > 0) MIRRORS[pair.slice(0, i).trim().toLowerCase()] = pair.slice(i + 1).trim().replace(/\/+$/, "");
+}
+function redirectFor(t: URL): string | null {
+  return mirrorFor(t, REDIRECTS);
+}
+
+function mirrorFor(t: URL, map: Record<string, string>): string | null {
+  const host = t.hostname.toLowerCase().replace(/^(www|m|music)\./, "");
+  const base = map[host] ??
+    (host === "youtu.be" || host === "youtube-nocookie.com" ? map["youtube.com"] : undefined);
+  if (!base) return null;
+
+  // youtu.be/<id>?t=30  ->  /watch?v=<id>&t=30
+  if (host === "youtu.be") {
+    const id = t.pathname.slice(1);
+    const rest = t.search ? "&" + t.search.slice(1) : "";
+    return `${base}/watch?v=${encodeURIComponent(id)}${rest}`;
+  }
+  return base + t.pathname + t.search + t.hash;
+}
+const MAX_REWRITE_BYTES = 10 * 1024 * 1024; // don't buffer bigger HTML/CSS than this
+
+function list(s: string) {
+  return s.split(",").map((x) => x.trim().toLowerCase()).filter(Boolean);
+}
+
+// <img>, <link>, <script> requests have no Origin header; fall back to Referer.
+function callerOrigin(req: Request): string {
+  const o = req.headers.get("origin");
+  if (o) return o.toLowerCase();
+  const r = req.headers.get("referer");
+  if (r) {
+    try {
+      return new URL(r).origin.toLowerCase();
+    } catch { /* ignore */ }
+  }
+  return "";
+}
+
+function corsHeaders(req: Request): Headers {
+  const origin = req.headers.get("origin") ?? "";
+  const allowAll = ALLOWED_ORIGINS.includes("*");
+  const ok = allowAll || ALLOWED_ORIGINS.includes(origin.toLowerCase());
+  const h = new Headers();
+  h.set("Access-Control-Allow-Origin", ok ? (allowAll ? "*" : origin) : "null");
+  h.set("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,HEAD,OPTIONS");
+  h.set(
+    "Access-Control-Allow-Headers",
+    req.headers.get("access-control-request-headers") ?? "*",
+  );
+  h.set("Access-Control-Expose-Headers", "*");
+  h.set("Access-Control-Max-Age", "86400");
+  h.set("Cross-Origin-Resource-Policy", "cross-origin");
+  h.set("Vary", "Origin");
+  return h;
+}
+
+function originAllowed(req: Request) {
+  if (ALLOWED_ORIGINS.includes("*")) return true;
+  return ALLOWED_ORIGINS.includes(callerOrigin(req));
+}
+
+// ---- SSRF protection ----
+function isPrivateIPv4(ip: string) {
+  const p = ip.split(".").map(Number);
+  if (p.length !== 4 || p.some((n) => isNaN(n))) return false;
+  const [a, b] = p;
+  return (
+    a === 0 || a === 10 || a === 127 ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    a >= 224
+  );
+}
+
+function isPrivateIPv6(ip: string) {
+  const s = ip.toLowerCase();
+  return (
+    s === "::" || s === "::1" ||
+    s.startsWith("fc") || s.startsWith("fd") ||
+    s.startsWith("fe8") || s.startsWith("fe9") ||
+    s.startsWith("fea") || s.startsWith("feb") ||
+    s.startsWith("::ffff:")
+  );
+}
+
+async function assertSafeTarget(u: URL) {
+  if (u.protocol !== "http:" && u.protocol !== "https:") {
+    throw new Error("Only http/https targets are allowed");
+  }
+  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (ALLOWED_HOSTS.length && !ALLOWED_HOSTS.includes(host)) {
+    throw new Error("Target host is not in ALLOWED_HOSTS");
+  }
+  if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".internal") || host.endsWith(".local")) {
+    throw new Error("Blocked host");
+  }
+  if (isPrivateIPv4(host) || (host.includes(":") && isPrivateIPv6(host))) {
+    throw new Error("Blocked private address");
+  }
+  // Resolve DNS and make sure it doesn't point at a private IP
+  if (!/^[\d.]+$/.test(host) && !host.includes(":")) {
+    try {
+      const v4 = await Deno.resolveDns(host, "A").catch(() => []);
+      const v6 = await Deno.resolveDns(host, "AAAA").catch(() => []);
+      if (v4.some(isPrivateIPv4) || v6.some(isPrivateIPv6)) {
+        throw new Error("Blocked private address");
+      }
+    } catch (e) {
+      if (e instanceof Error && e.message === "Blocked private address") throw e;
+      // DNS API unavailable: fall through
+    }
+  }
+}
+
+// ---- URL / HTML / CSS rewriting ----
+
+function proxyBase(reqUrl: URL): string {
+  const explicit = Deno.env.get("PROXY_PUBLIC_URL");
+  if (explicit) return explicit.replace(/\/+$/, "");
+  const path = reqUrl.pathname.replace(/\/+$/, "");
+  const sb = Deno.env.get("SUPABASE_URL");
+  if (sb) {
+    const prefix = path.startsWith("/functions/v1") ? "" : "/functions/v1";
+    return sb.replace(/\/+$/, "") + prefix + path;
+  }
+  return reqUrl.origin + path;
+}
+
+const SKIP_URL = /^(data:|blob:|javascript:|mailto:|tel:|about:|#)/i;
+
+function decodeAttr(s: string) {
+  return s.replace(/&amp;/gi, "&").replace(/&#38;/g, "&").replace(/&quot;/gi, '"').replace(/&#39;/g, "'");
+}
+
+/** Resolve u against base and route it through the proxy. */
+function px(u: string, base: URL, proxy: string): string {
+  const t = u.trim();
+  if (!t || SKIP_URL.test(t) || t.startsWith(proxy)) return u;
+  try {
+    const abs = new URL(t, base);
+    if (abs.protocol !== "http:" && abs.protocol !== "https:") return u;
+    return proxy + "?url=" + encodeURIComponent(abs.toString());
+  } catch {
+    return u;
+  }
+}
+
+/** Resolve u against base but leave it pointing at the real site (for links). */
+function absolute(u: string, base: URL): string {
+  const t = u.trim();
+  if (!t || SKIP_URL.test(t)) return u;
+  try {
+    return new URL(t, base).toString();
+  } catch {
+    return u;
+  }
+}
+
+function rewriteSrcset(v: string, base: URL, proxy: string) {
+  return v.split(/,\s+/).map((part) => {
+    const m = part.trim().match(/^(\S+)(\s+.*)?$/);
+    if (!m) return part;
+    return px(m[1], base, proxy) + (m[2] ?? "");
+  }).join(", ");
+}
+
+function rewriteCss(css: string, base: URL, proxy: string): string {
+  css = css.replace(
+    /url\(\s*(['"]?)(.*?)\1\s*\)/gi,
+    (_m, q: string, u: string) => `url(${q}${px(u, base, proxy)}${q})`,
+  );
+  css = css.replace(
+    /@import\s+(['"])(.*?)\1/gi,
+    (_m, q: string, u: string) => `@import ${q}${px(u, base, proxy)}${q}`,
+  );
+  return css;
+}
+
+const URL_ATTRS = new Set([
+  "src", "data-src", "data-lazy-src", "data-original", "poster", "data-poster",
+  "data-bg", "data-background", "data-background-image",
+]);
+const SRCSET_ATTRS = new Set(["srcset", "data-srcset", "imagesrcset"]);
+
+function rewriteHtml(html: string, base: URL, proxy: string): string {
+  // Content that would break or fight the rewriting
+  html = html.replace(/<base\b[^>]*>/gi, "");
+  html = html.replace(/<meta\b[^>]*http-equiv\s*=\s*["']?content-security-policy[^>]*>/gi, "");
+
+  // <style> blocks
+  html = html.replace(
+    /(<style\b[^>]*>)([\s\S]*?)(<\/style>)/gi,
+    (_m, o: string, css: string, c: string) => o + rewriteCss(css, base, proxy) + c,
+  );
+
+  // Hide inline <script> bodies so the tag regex can't mangle JS like `a<b && c>d`
+  const scripts: string[] = [];
+  html = html.replace(
+    /(<script\b[^>]*>)([\s\S]*?)(<\/script>)/gi,
+    (_m, o: string, body: string, c: string) => {
+      scripts.push(body);
+      return o + "\u0000S" + (scripts.length - 1) + "\u0000" + c;
+    },
+  );
+
+  // Tags
+  html = html.replace(/<([a-z][a-z0-9-]*)(\s[^>]*)?>/gi, (m, tag: string, attrs?: string) => {
+    if (!attrs) return m;
+    const t = tag.toLowerCase();
+    const newAttrs = attrs.replace(
+      /([^\s=\/"'<>]+)(\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g,
+      (_am, name: string, eq: string, d?: string, s?: string, u?: string) => {
+        const n = name.toLowerCase();
+        const raw = d ?? s ?? u ?? "";
+        const val = decodeAttr(raw);
+        const q = s !== undefined ? "'" : '"';
+        const wrap = (v: string) => `${name}${eq}${q}${v}${q}`;
+
+        if (n === "integrity") return ""; // hash would no longer match rewritten files
+        if (n === "style") return wrap(rewriteCss(val, base, proxy).replace(/"/g, "&quot;"));
+        if (SRCSET_ATTRS.has(n)) return wrap(rewriteSrcset(val, base, proxy));
+        if (URL_ATTRS.has(n)) {
+          if (t === "iframe" || t === "frame") return wrap(absolute(val, base));
+          return wrap(px(val, base, proxy));
+        }
+        if (n === "href") {
+          if (t === "link") return wrap(px(val, base, proxy)); // css, icons, preloads
+          return wrap(absolute(val, base)); // <a>, <area>: keep pointing at the real site
+        }
+        if (n === "action") return wrap(absolute(val, base));
+        return _am;
+      },
+    );
+    return `<${tag}${newAttrs}>`;
+  });
+
+  html = html.replace(/\u0000S(\d+)\u0000/g, (_m, i: string) => scripts[Number(i)]);
+
+  // Runtime shim for things set by JS (lazy loaders, fetch(), XHR, new Image())
+  const shim = `<script>(function(){var OU=window.URL,P=${JSON.stringify(proxy)},B=${JSON.stringify(base.toString())};
+function fixBase(b){try{if(b instanceof OU)b=b.href;if(typeof b==="string"&&/^(about|blob|data):/i.test(b))return B}catch(e){}return b}
+function U(u,b){return arguments.length>1&&b!==undefined?new OU(u,fixBase(b)):new OU(u)}
+U.prototype=OU.prototype;Object.setPrototypeOf(U,OU);window.URL=U;
+function px(u){try{if(u instanceof OU)u=u.href;if(typeof u!=="string")return u;var t=u.trim();
+if(!t||/^(data:|blob:|javascript:|mailto:|tel:|about:|#)/i.test(t)||t.indexOf(P)===0)return u;
+var a=new OU(t,B);
+if(a.origin===location.origin&&a.origin!=="null")a=new OU(a.pathname+a.search+a.hash,B);
+if(a.protocol!=="http:"&&a.protocol!=="https:")return u;
+return P+"?url="+encodeURIComponent(a.href)}catch(e){return u}}
+var of=window.fetch;if(of)window.fetch=function(i,o){if(typeof i==="string"||i instanceof URL)i=px(i);return of.call(this,i,o)};
+var ox=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){arguments[1]=px(u);return ox.apply(this,arguments)};
+var sa=Element.prototype.setAttribute;Element.prototype.setAttribute=function(n,v){
+var l=String(n).toLowerCase();if(this.tagName!=="IFRAME"&&(l==="src"||(l==="href"&&this.tagName==="LINK")))v=px(v);return sa.call(this,n,v)};
+[[HTMLImageElement,"src"],[HTMLScriptElement,"src"],[HTMLSourceElement,"src"],[HTMLMediaElement,"src"],[HTMLLinkElement,"href"]].forEach(function(x){
+var d=Object.getOwnPropertyDescriptor(x[0].prototype,x[1]);if(!d||!d.set)return;
+Object.defineProperty(x[0].prototype,x[1],{configurable:true,enumerable:d.enumerable,get:d.get,set:function(v){d.set.call(this,px(v))}})});
+})();</script>`;
+  if (/<head\b[^>]*>/i.test(html)) html = html.replace(/<head\b[^>]*>/i, (m) => m + shim);
+  else html = shim + html;
+  return html;
+}
+
+function decodeBody(buf: ArrayBuffer, contentType: string): string {
+  const cs = /charset=["']?([\w-]+)/i.exec(contentType)?.[1] ?? "utf-8";
+  try {
+    return new TextDecoder(cs).decode(buf);
+  } catch {
+    return new TextDecoder("utf-8").decode(buf);
+  }
+}
+
+// ---- Anti-block layer: browser-like requests + retry ladder ----
+
+const CHROME = Deno.env.get("CHROME_VERSION") ?? "142"; // bump now and then; stale UAs are a bot tell
+const FIREFOX = Deno.env.get("FIREFOX_VERSION") ?? "144";
+const MAX_ATTEMPTS = Math.max(1, Number(Deno.env.get("MAX_ATTEMPTS") ?? "4"));
+const TOTAL_BUDGET_MS = 60_000;
+const RETRY_STATUS = new Set([403, 406, 503]);
+const UPSTREAM_PROXY = Deno.env.get("UPSTREAM_PROXY") ?? ""; // e.g. http://user:pass@host:port
+
+interface Profile {
+  ua: string;
+  ch?: Record<string, string>;
+}
+
+const chromeWin: Profile = {
+  ua: `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CHROME}.0.0.0 Safari/537.36`,
+  ch: {
+    "sec-ch-ua": `"Chromium";v="${CHROME}", "Google Chrome";v="${CHROME}", "Not_A Brand";v="99"`,
+    "sec-ch-ua-mobile": "?0",
+    "sec-ch-ua-platform": '"Windows"',
+  },
+};
+const firefoxWin: Profile = {
+  ua: `Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:${FIREFOX}.0) Gecko/20100101 Firefox/${FIREFOX}.0`,
+};
+const safariMac: Profile = {
+  ua: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Safari/605.1.15",
+};
+const chromeAndroid: Profile = {
+  ua: `Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CHROME}.0.0.0 Mobile Safari/537.36`,
+  ch: {
+    "sec-ch-ua": `"Chromium";v="${CHROME}", "Google Chrome";v="${CHROME}", "Not_A Brand";v="99"`,
+    "sec-ch-ua-mobile": "?1",
+    "sec-ch-ua-platform": '"Android"',
+  },
+};
+
+interface Attempt {
+  p: Profile;
+  ref: "origin" | "none" | "google";
+  nav: boolean; // pretend to be a top-level page navigation
+}
+
+// Tried in order until one isn't blocked
+const ATTEMPTS: Attempt[] = [
+  { p: chromeWin, ref: "origin", nav: false }, // same-site request, like a page loading its own asset
+  { p: chromeWin, ref: "none", nav: true }, // typed URL / bookmark
+  { p: firefoxWin, ref: "google", nav: true }, // clicked through from a search
+  { p: safariMac, ref: "origin", nav: true },
+  { p: chromeAndroid, ref: "none", nav: true },
+];
+
+let upstreamClient: unknown;
+function getClient(): unknown {
+  if (!UPSTREAM_PROXY) return undefined;
+  if (upstreamClient === undefined) {
+    try {
+      // deno-lint-ignore no-explicit-any
+      upstreamClient = (Deno as any).createHttpClient({ proxy: { url: UPSTREAM_PROXY } });
+    } catch (e) {
+      console.error("UPSTREAM_PROXY unusable:", e);
+      upstreamClient = null;
+    }
+  }
+  return upstreamClient ?? undefined;
+}
+
+function buildHeaders(
+  caller: Headers,
+  a: Attempt,
+  url: URL,
+  dest: string,
+  mode: string,
+  cookie: string,
+): Headers {
+  const h = new Headers(caller);
+  h.set("user-agent", a.p.ua);
+
+  const nav = a.nav || mode === "navigate";
+  if (nav) {
+    h.set(
+      "accept",
+      "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
+    );
+    h.set("upgrade-insecure-requests", "1");
+    h.set("sec-fetch-user", "?1");
+  } else if (!h.has("accept")) {
+    h.set("accept", "*/*");
+  }
+  if (!h.has("accept-language")) h.set("accept-language", "en-US,en;q=0.9");
+  if (a.p.ch) for (const [k, v] of Object.entries(a.p.ch)) h.set(k, v);
+
+  h.set("sec-fetch-dest", nav ? "document" : (dest || "empty"));
+  h.set("sec-fetch-mode", nav ? "navigate" : (mode || "cors"));
+
+  let site = "same-origin";
+  if (a.ref === "origin") h.set("referer", url.origin + "/");
+  else if (a.ref === "google") {
+    h.set("referer", "https://www.google.com/");
+    site = "cross-site";
+  } else site = "none";
+  h.set("sec-fetch-site", site);
+
+  h.delete("cookie");
+  if (cookie) h.set("cookie", cookie);
+  return h;
+}
+
+interface FollowResult {
+  res: Response;
+  current: URL;
+  method: string;
+  tooMany: boolean;
+}
+
+/** One full attempt: follow redirects manually (re-checking SSRF each hop) with a per-request cookie jar. */
+async function fetchFollow(
+  target: URL,
+  method: string,
+  caller: Headers,
+  body: ArrayBuffer | undefined,
+  a: Attempt,
+  dest: string,
+  mode: string,
+  fwdCookie: string,
+  viaProxy: boolean,
+): Promise<FollowResult> {
+  const jar = new Map<string, Map<string, string>>(); // host -> name -> value (never shared between requests)
+  let current = target;
+  let m = method;
+  let res!: Response;
+
+  for (let i = 0; i <= MAX_REDIRECTS; i++) {
+    await assertSafeTarget(current);
+
+    const parts: string[] = [];
+    if (fwdCookie && current.hostname === target.hostname) parts.push(fwdCookie);
+    for (const [k, v] of jar.get(current.hostname) ?? []) parts.push(`${k}=${v}`);
+
+    const headers = buildHeaders(caller, a, current, dest, mode, parts.join("; "));
+
+    // Timeout covers waiting for headers only, so large bodies can stream
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), TIMEOUT_MS);
+    try {
+      // deno-lint-ignore no-explicit-any
+      const init: any = {
+        method: m,
+        headers,
+        body: m === "GET" || m === "HEAD" ? undefined : body,
+        redirect: "manual",
+        signal: ac.signal,
+      };
+      const client = viaProxy ? getClient() : undefined;
+      if (client) init.client = client;
+      res = await fetch(current.toString(), init);
+    } finally {
+      clearTimeout(timer);
+    }
+
+    // Remember cookies set along the redirect chain (anti-bot flows often depend on this)
+    // deno-lint-ignore no-explicit-any
+    const setCookies: string[] = (res.headers as any).getSetCookie?.() ?? [];
+    for (const line of setCookies) {
+      const nv = line.split(";")[0];
+      const eq = nv.indexOf("=");
+      if (eq < 1) continue;
+      const host = current.hostname;
+      if (!jar.has(host)) jar.set(host, new Map());
+      jar.get(host)!.set(nv.slice(0, eq).trim(), nv.slice(eq + 1).trim());
+    }
+
+    const loc = res.headers.get("location");
+    if (res.status >= 300 && res.status < 400 && loc) {
+      try {
+        res.body?.cancel();
+      } catch { /* ignore */ }
+      current = new URL(loc, current);
+      if (res.status === 303 || ((res.status === 301 || res.status === 302) && m === "POST")) m = "GET";
+      continue;
+    }
+    return { res, current, method: m, tooMany: false };
+  }
+  return { res, current, method: m, tooMany: true };
+}
+
+const STRIP_REQ = new Set([
+  "host", "connection", "content-length", "origin", "referer", "cookie", "user-agent",
+  "x-target-url", "x-proxy-key", "x-real-ip", "cf-connecting-ip", "x-deno-subhost",
+  "x-deno-execution-id", "apikey", "x-client-info", "te", "upgrade-insecure-requests",
+]);
+// sb-*, sec-* (browser fetch metadata for the proxy hop, not the target), x-supabase-*, x-forward* (x-forwarded-for etc.)
+const STRIP_REQ_PREFIX = ["sb-", "sec-", "x-supabase", "x-forward"];
+
+const STRIP_RES = new Set([
+  "content-encoding", "content-length", "transfer-encoding", "connection",
+  "access-control-allow-origin", "access-control-allow-methods",
+  "access-control-allow-headers", "access-control-expose-headers",
+  "content-security-policy", "content-security-policy-report-only",
+  "x-frame-options", "cross-origin-resource-policy", "cross-origin-opener-policy",
+  "cross-origin-embedder-policy", "set-cookie",
+]);
+
+Deno.serve(async (req: Request) => {
+  const cors = corsHeaders(req);
+
+  if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
+
+  const fail = (status: number, msg: string) => {
+    const h = new Headers(cors);
+    h.set("Content-Type", "application/json");
+    return new Response(JSON.stringify({ error: msg }), { status, headers: h });
+  };
+
+  if (!originAllowed(req)) return fail(403, "Origin not allowed");
+  if (PROXY_KEY && req.headers.get("x-proxy-key") !== PROXY_KEY) {
+    return fail(401, "Bad or missing x-proxy-key");
+  }
+
+  const reqUrl = new URL(req.url);
+  // Shortcut: ?search=cats  ->  DuckDuckGo results for "cats"
+  const searchQ = reqUrl.searchParams.get("search");
+  const raw = reqUrl.searchParams.get("url") ?? req.headers.get("x-target-url") ??
+    (searchQ ? "https://duckduckgo.com/?q=" + encodeURIComponent(searchQ) : null);
+  if (!raw) {
+    return fail(
+      400,
+      "Missing ?url= parameter. Usage: " + reqUrl.origin + reqUrl.pathname +
+        "?url=" + encodeURIComponent("https://api.github.com"),
+    );
+  }
+  const noRewrite = reqUrl.searchParams.get("raw") === "1";
+
+  let target: URL;
+  try {
+    target = new URL(raw);
+  } catch {
+    return fail(400, "Invalid target URL");
+  }
+
+  // What the caller's browser says it is doing (img/link/script/fetch...); we pass the gist on
+  const callerDest = req.headers.get("sec-fetch-dest") ?? "";
+  const callerMode = req.headers.get("sec-fetch-mode") ?? "";
+
+  // Proxied mirrors (e.g. YouTube -> Invidious): fetch the mirror's page through this proxy
+  const proxiedMirror = mirrorFor(target, MIRRORS);
+  if (proxiedMirror) target = new URL(proxiedMirror);
+
+  // Redirect mirrors: send the browser to the mirror instead of proxying
+  const mirror = redirectFor(target);
+  if (mirror) {
+    const h = new Headers(cors);
+    h.set("x-redirect-to", mirror);
+    const wantsJson = reqUrl.searchParams.get("json") === "1";
+    const isNav = callerMode === "navigate" || ["iframe", "document", "frame"].includes(callerDest);
+
+    if (isNav && !wantsJson) {
+      h.set("location", mirror);
+      return new Response(null, { status: 302, headers: h });
+    }
+    if (wantsJson) {
+      h.set("content-type", "application/json");
+      return new Response(JSON.stringify({ redirect: mirror }), { status: 200, headers: h });
+    }
+    // Default: an HTML page that sends the browser to the mirror
+    // (works when loaded as a page, iframe src or srcdoc; not when inserted via innerHTML)
+    const safe = mirror.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+    h.set("content-type", "text/html; charset=utf-8");
+    return new Response(
+      `<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=${safe}">` +
+        `<script>location.replace(${JSON.stringify(mirror).replace(/</g, "\\u003c")})</script>` +
+        `<a href="${safe}">Continue</a>`,
+      { status: 200, headers: h },
+    );
+  }
+
+  // Optional: caller can supply cookies / auth for the target explicitly
+  const fwdCookie = req.headers.get("x-forward-cookie") ?? "";
+  const fwdAuth = req.headers.get("x-forward-authorization");
+
+  // Forward headers
+  const headers = new Headers();
+  req.headers.forEach((v, k) => {
+    const lk = k.toLowerCase();
+    if (STRIP_REQ.has(lk) || STRIP_REQ_PREFIX.some((p) => lk.startsWith(p))) return;
+    headers.set(k, v);
+  });
+  if (fwdAuth) headers.set("authorization", fwdAuth);
+  else headers.delete("authorization");
+
+  const hasBody = !["GET", "HEAD"].includes(req.method);
+  const body = hasBody ? await req.arrayBuffer() : undefined;
+
+  try {
+    await assertSafeTarget(target); // fail fast, no retries for blocked targets
+
+    // Retry ladder (only for idempotent requests): different browser identity each time
+    const canRetry = req.method === "GET" || req.method === "HEAD";
+    const plan: { a: Attempt; via: boolean }[] = canRetry
+      ? ATTEMPTS.slice(0, MAX_ATTEMPTS).map((a) => ({ a, via: false }))
+      : [{ a: ATTEMPTS[0], via: false }];
+    // Last resort: same request through a residential/upstream proxy, if configured
+    if (canRetry && getClient()) plan.push({ a: ATTEMPTS[1], via: true });
+
+    let result: FollowResult | null = null;
+    let lastErr = "";
+    let tried = 0;
+    const started = Date.now();
+
+    for (const step of plan) {
+      if (tried > 0 && Date.now() - started > TOTAL_BUDGET_MS) break;
+      tried++;
+      let r: FollowResult;
+      try {
+        r = await fetchFollow(
+          target, req.method, headers, body, step.a, callerDest, callerMode, fwdCookie, step.via,
+        );
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : "Proxy error";
+        if (/^(Blocked|Only http|Target host)/.test(msg)) throw e; // safety errors are never retried
+        lastErr = msg;
+        continue;
+      }
+      if (result) {
+        try {
+          result.res.body?.cancel();
+        } catch { /* ignore */ }
+      }
+      result = r;
+      if (r.tooMany || !RETRY_STATUS.has(r.res.status)) break;
+    }
+
+    if (!result) return fail(502, lastErr || "No response");
+    if (result.tooMany) return fail(502, "Too many redirects");
+
+    const { res, current } = result;
+
+    const out = new Headers(cors);
+    res.headers.forEach((v, k) => {
+      if (!STRIP_RES.has(k.toLowerCase())) out.set(k, v);
+    });
+    out.set("x-final-url", current.toString());
+    out.set("x-proxy-attempts", String(tried));
+    out.set("x-upstream-status", String(res.status));
+
+    // Rewrite HTML and CSS so every subresource also goes through the proxy
+    const ct = res.headers.get("content-type") ?? "";
+    const isHtml = /text\/html|application\/xhtml\+xml/i.test(ct);
+    const isCss = /text\/css/i.test(ct);
+    if (!noRewrite && req.method === "GET" && res.status < 300 && (isHtml || isCss)) {
+      const buf = await res.arrayBuffer();
+      if (buf.byteLength <= MAX_REWRITE_BYTES) {
+        const text = decodeBody(buf, ct);
+        const proxy = proxyBase(reqUrl);
+        const rewritten = isHtml ? rewriteHtml(text, current, proxy) : rewriteCss(text, current, proxy);
+        out.set("content-type", (isHtml ? "text/html" : "text/css") + "; charset=utf-8");
+        out.delete("etag");
+        out.delete("last-modified");
+        return new Response(rewritten, { status: res.status, statusText: res.statusText, headers: out });
+      }
+      return new Response(buf, { status: res.status, statusText: res.statusText, headers: out });
+    }
+
+    // WebAssembly.compileStreaming / instantiateStreaming insist on application/wasm
+    let outBody: BodyInit | null = res.body;
+    const ctl = ct.split(";")[0].trim().toLowerCase();
+    if (/\.wasm$/i.test(current.pathname)) {
+      out.set("content-type", "application/wasm");
+    } else if (
+      res.body && res.status === 200 &&
+      (ctl === "" || ctl === "application/octet-stream" || ctl === "binary/octet-stream" || ctl === "text/plain")
+    ) {
+      // Generic type: peek at the first bytes for the wasm magic number (\0asm)
+      const reader = res.body.getReader();
+      const first = await reader.read();
+      const v = first.value;
+      if (v && v.length >= 4 && v[0] === 0x00 && v[1] === 0x61 && v[2] === 0x73 && v[3] === 0x6d) {
+        out.set("content-type", "application/wasm");
+      }
+      outBody = new ReadableStream<Uint8Array>({
+        start(c) {
+          if (v) c.enqueue(v);
+          if (first.done) c.close();
+        },
+        async pull(c) {
+          if (first.done) return;
+          const n = await reader.read();
+          if (n.done) c.close();
+          else c.enqueue(n.value);
+        },
+        cancel(reason) {
+          return reader.cancel(reason);
+        },
+      });
+    }
+
+    return new Response(outBody, { status: res.status, statusText: res.statusText, headers: out });
+  } catch (e) {
+    const message = e instanceof Error ? e.message : "Proxy error";
+    console.error("Proxy fetch failed:", target.toString(), message, e);
+    return fail(500, message);
+  }
+});
