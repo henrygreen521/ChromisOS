@@ -1,3 +1,8 @@
+// ChromisOS proxy v2
+// v1: original by Henry. v2: follows 20 redirects, routes Web Worker requests (incl. revoked blob workers),
+//     passes file lengths through, never rewrites partial (206) responses.
+// Every response carries `x-proxy-version`, so you can check which version is deployed.
+//
 // Supabase Edge Function: generic CORS proxy with HTML/CSS rewriting
 // Usage: https://<project-ref>.supabase.co/functions/v1/proxy?url=<encoded target URL>
 // (or send the target in an `x-target-url` header)
@@ -24,6 +29,7 @@
 //
 // Callers may also send: x-forward-cookie (cookies for the target), x-forward-authorization
 
+const PROXY_VERSION = "2";
 const ALLOWED_ORIGINS = list(Deno.env.get("ALLOWED_ORIGINS") ?? "*");
 const ALLOWED_HOSTS = list(Deno.env.get("ALLOWED_HOSTS") ?? "");
 const PROXY_KEY = Deno.env.get("PROXY_KEY") ?? "";
@@ -101,6 +107,7 @@ function corsHeaders(req: Request): Headers {
   h.set("Access-Control-Max-Age", "86400");
   h.set("Cross-Origin-Resource-Policy", "cross-origin");
   h.set("Vary", "Origin");
+  h.set("x-proxy-version", PROXY_VERSION);
   return h;
 }
 
