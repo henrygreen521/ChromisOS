@@ -948,72 +948,33 @@ html.dbg-outline *:not(html):not(body){outline:1px solid rgba(255,61,113,.28)}
 @container (max-width:900px){.chat,.chat.nomem{grid-template-columns:220px 1fr}.ch-members{display:none}}
 @container (max-width:600px){.chat,.chat.nomem{grid-template-columns:1fr}.ch-side,.ch-members{display:none}.ch-find{width:110px}.ch-htopic{display:none}.ch-hhash{cursor:pointer;border-radius:6px;padding:4px;margin-left:-4px}.ch-hhash:hover{background:#ffffff14}
 .chat.sideopen .ch-side{display:flex;position:absolute;left:0;top:0;bottom:0;width:250px;z-index:15;box-shadow:8px 0 24px #0008}}
-/* ---------- App: TV (Videasy) ---------- */
-.tvapp{height:100%;display:flex;flex-direction:column;background:#0f1116;color:#e8eaed;position:relative;overflow:hidden;container-type:inline-size}
+/* ---------- App: TV (vidlink.pro via setup) ---------- */
+.tvapp{height:100%;display:flex;flex-direction:column;background:#0f1116;color:#e8eaed;overflow:hidden}
 .tv-bar{display:flex;align-items:center;gap:8px;padding:10px 12px;background:#181b22;border-bottom:1px solid #ffffff14;flex:none;flex-wrap:wrap}
-.tv-brand{display:flex;align-items:center;gap:8px;font-weight:600;font-size:15px;padding:4px 10px 4px 4px;border-radius:18px}
-.tv-brand:hover{background:#ffffff12}
-.tv-brand svg{width:26px;height:26px}
-.tv-find{flex:1;min-width:210px;display:flex;align-items:center;gap:6px;background:#0f1116;border:1px solid #ffffff1f;border-radius:20px;padding:3px 5px 3px 8px}
-.tv-find:focus-within{border-color:var(--accent)}
-.tv-find select{height:30px;border:0;outline:0;border-radius:14px;background:#232732;color:#e8eaed;padding:0 10px;font-size:12.5px;cursor:pointer}
-.tv-find input{flex:1;min-width:0;border:0;outline:0;background:none;color:#fff;font-size:13.5px;padding:0 6px}
-.tv-find input::placeholder{color:#8c93a0}
-.tv-go{height:30px;padding:0 14px;border-radius:15px;background:var(--accent);color:#fff;font-size:12.5px;font-weight:500;flex:none}
-.tv-go:hover{filter:brightness(1.12)}
-.tv-ib{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;color:#cfd4dc;flex:none}
-.tv-ib:hover,.tv-ib.on{background:#ffffff18;color:#fff}
-.tv-ib.star.on{color:#fbbc04}
-.tv-body{flex:1;min-height:0;display:flex;flex-direction:column;position:relative;overflow:hidden}
-.tv-home{flex:1;overflow:auto;padding:18px 20px 28px;display:flex;flex-direction:column;gap:20px}
-.tv-note{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px 16px;border-radius:14px;background:#181b22;border:1px solid #ffffff14;font-size:13px;color:#b8bec9}
-.tv-note b{color:#fff}
-.tv-sec h3{margin:0 0 10px;font-size:14px;font-weight:600;color:#cfd4dc;display:flex;align-items:center;justify-content:space-between}
-.tv-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(148px,1fr));gap:12px}
-.tv-card{position:relative;display:flex;flex-direction:column;border-radius:12px;background:#181b22;overflow:hidden;border:1px solid #ffffff12;text-align:left;transition:transform .16s,border-color .16s}
+.tv-bar input,.tv-bar select{height:32px;border:1px solid #ffffff1f;border-radius:16px;background:#0f1116;color:#fff;padding:0 12px;font-size:13px;outline:0;min-width:0}
+.tv-bar input:focus{border-color:var(--accent)}
+.tv-bar #tid{width:120px}.tv-bar #tt{flex:1;min-width:120px}.tv-bar .tvse input{width:56px;padding:0 8px;text-align:center}
+.tv-go,.tv-pill{height:30px;padding:0 14px;border-radius:15px;background:var(--accent);color:#fff;font-size:12.5px;font-weight:500;flex:none}
+.tv-pill{background:#ffffff14;font-weight:400;padding:0 11px}.tv-pill:hover{background:#ffffff26}.tv-go:hover{filter:brightness(1.12)}
+.tv-body{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+.tv-home{flex:1;overflow:auto;padding:18px 20px 28px}
+.tv-home h3{margin:0 0 10px;font-size:14px;font-weight:600;color:#cfd4dc}
+.tv-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:12px}
+.tv-card{position:relative;display:flex;flex-direction:column;gap:2px;padding:12px;border-radius:12px;background:#181b22;border:1px solid #ffffff12;text-align:left;transition:transform .16s,border-color .16s}
 .tv-card:hover{transform:translateY(-2px);border-color:var(--accent)}
-.tv-poster{position:relative;aspect-ratio:2/3;background:linear-gradient(150deg,#232836,#141720);display:grid;place-items:center;color:#8c93a0;font-size:12px;overflow:hidden}
-.tv-poster img{width:100%;height:100%;object-fit:cover;display:block}
-.tv-badge{position:absolute;top:7px;left:7px;padding:2px 7px;border-radius:6px;background:#000b;color:#fff;font-size:10px;font-weight:600;letter-spacing:.04em}
-.tv-rm{position:absolute;top:6px;right:6px;width:24px;height:24px;border-radius:50%;background:#000a;color:#fff;display:grid;place-items:center;opacity:0;transition:opacity .15s}
-.tv-card:hover .tv-rm{opacity:1}
-.tv-rm:hover{background:#d93025}
-.tv-prog{position:absolute;left:0;right:0;bottom:0;height:4px;background:#0009}
-.tv-prog i{display:block;height:100%;background:var(--accent)}
-.tv-meta{padding:9px 10px 10px;display:flex;flex-direction:column;gap:2px}
-.tv-meta b{font-size:13px;font-weight:500;color:#fff;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.tv-meta small{font-size:11.5px;color:#9aa0a6;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tv-card b{font-size:13px;font-weight:500;color:#fff;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding-right:18px}
+.tv-card small{font-size:11.5px;color:#9aa0a6}
+.tv-rm{position:absolute;top:8px;right:8px;width:20px;height:20px;border-radius:50%;color:#fff;display:grid;place-items:center;opacity:0;font-size:14px;line-height:1}
+.tv-card:hover .tv-rm{opacity:1}.tv-rm:hover{background:#d93025}
 .tv-empty{padding:36px 16px;text-align:center;color:#9aa0a6;font-size:13.5px;line-height:1.6}
 .tv-player{flex:1;min-height:0;display:flex;flex-direction:column;background:#000}
 .tv-ctrl{display:flex;align-items:center;gap:8px;padding:7px 12px;background:#14171d;border-bottom:1px solid #ffffff12;flex-wrap:wrap;flex:none;font-size:12.5px}
-.tv-title{font-weight:600;font-size:13.5px;color:#fff;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:260px}
-.tv-ep{display:flex;align-items:center;gap:5px;background:#1f2430;padding:3px 6px;border-radius:16px}
-.tv-ep label{display:flex;align-items:center;gap:4px;color:#b8bec9;font-size:12px}
-.tv-ep input{width:44px;height:24px;border:1px solid #ffffff1f;border-radius:8px;background:#0f1116;color:#fff;text-align:center;font-size:12.5px;outline:0}
-.tv-ep button{height:24px;padding:0 8px;border-radius:12px;background:#ffffff14;color:#fff;font-size:12px}
-.tv-ep button:hover{background:#ffffff28}
 .tv-ctrl .sp{flex:1}
-.tv-pill{height:28px;padding:0 11px;border-radius:14px;background:#ffffff14;color:#e8eaed;font-size:12px;display:inline-flex;align-items:center;gap:5px}
-.tv-pill:hover{background:#ffffff24}
+.tv-title{font-weight:600;font-size:13.5px;color:#fff;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:260px}
 .tv-stage{flex:1;min-height:0;display:flex;position:relative}
-.tv-frame{flex:1;width:100%;height:100%;border:0;background:#000;display:block}
-.tv-eplist{width:270px;flex:none;background:#151820;border-left:1px solid #ffffff14;display:flex;flex-direction:column;overflow:hidden}
-.tv-eplist-h{padding:10px 12px;border-bottom:1px solid #ffffff12;display:flex;align-items:center;justify-content:space-between;gap:8px}
-.tv-eplist-h select{flex:1;height:30px;border-radius:8px;background:#232732;color:#fff;border:1px solid #ffffff1a;padding:0 8px;font-size:12.5px}
-.tv-eplist-l{flex:1;overflow:auto;padding:6px}
-.tv-epi{width:100%;display:flex;flex-direction:column;gap:2px;padding:8px 10px;border-radius:8px;text-align:left;font-size:12.5px;color:#cfd4dc}
-.tv-epi:hover{background:#ffffff10}
-.tv-epi.on{background:color-mix(in srgb,var(--accent) 45%,#000);color:#fff}
-.tv-epi small{font-size:11px;color:#9aa0a6}
-.tv-set{position:absolute;inset:0;z-index:20;background:#0009;display:grid;place-items:center;padding:16px}
-.tv-cardset{width:min(420px,100%);background:#1c2028;border:1px solid #ffffff1f;border-radius:18px;padding:20px;display:flex;flex-direction:column;gap:12px;box-shadow:0 16px 48px #000a}
-.tv-cardset h3{margin:0;font-size:16px;font-weight:600;color:#fff}
-.tv-cardset label{display:flex;flex-direction:column;gap:5px;font-size:12px;color:#b8bec9}
-.tv-cardset input:not([type=checkbox]),.tv-cardset select{height:38px;border-radius:10px;border:1px solid #ffffff1f;background:#11141a;color:#fff;padding:0 12px;outline:0;font-size:13px}
-.tv-cardset input:focus{border-color:var(--accent)}
-.tv-cardset .chk{flex-direction:row;align-items:center;gap:8px;font-size:13px;color:#e8eaed;cursor:pointer}
-.tv-cardset .row{display:flex;justify-content:flex-end;gap:8px;margin-top:4px}
-@container (max-width:660px){.tv-eplist{position:absolute;right:0;top:0;bottom:0;z-index:5;box-shadow:-8px 0 24px #000a}}
+.tv-stage iframe{flex:1;width:100%;height:100%;border:0;background:#000;display:block}
+.tv-stage .wmsg{margin:auto;text-align:center;color:#b8bec9;font-size:13.5px;line-height:1.7;padding:20px}
+.tv-stage .wmsg .btn{margin-top:10px}
 </style>
 </head>
 <body>
@@ -2575,6 +2536,30 @@ function buildDoc(txt,final,local){
     var LOCAL=${local?'true':'false'};
     var PX=${JSON.stringify(localStorage.getItem('proxyUrl')||'')};
     var KEY=${JSON.stringify(localStorage.getItem('proxyKey')||'')};
+    /* leave no trace in the DOM: Next.js hydrates the whole document and chokes (#418/#423) on an extra <script> in <head> */
+    try{var __cs=document.currentScript;if(__cs&&__cs.parentNode)__cs.parentNode.removeChild(__cs)}catch(e){}
+    /* history.pushState/replaceState throw in a srcdoc frame opened from file:// or a foreign origin; the router must not die on that */
+    ['pushState','replaceState'].forEach(function(k){
+      var o=history[k];if(!o)return;
+      history[k]=function(st,t,u){try{return o.call(this,st,t,u)}catch(e){try{return o.call(this,st,t)}catch(e2){}}};
+    });
+    /* the page probes window.frameElement for a sandbox attribute; our wrapper frame is always sandboxed */
+    try{Object.defineProperty(window,'frameElement',{get:function(){return null},configurable:true})}catch(e){}
+    /* srcdoc frames have location.href / baseURI = about:srcdoc, which is not a valid base for new URL(rel, base).
+       Sites do that all the time (Next.js etc.), so swap an about: base for the real site URL. */
+    (function(){
+      var NU=window.URL;if(!NU||NU.__wp)return;
+      function U(u,b){
+        if(b!==undefined&&b!==null&&!/^https?:/i.test(String(b)))b=FINAL;
+        return b===undefined?new NU(u):new NU(u,b);
+      }
+      U.prototype=NU.prototype;
+      ['createObjectURL','revokeObjectURL','canParse','parse'].forEach(function(k){if(NU[k])U[k]=function(){
+        var a=[].slice.call(arguments);if(a[1]!==undefined&&a[1]!==null&&!/^https?:/i.test(String(a[1])))a[1]=FINAL;return NU[k].apply(NU,a)}});
+      U.__wp=1;
+      try{Object.defineProperty(NU.prototype,'constructor',{value:U,configurable:true,writable:true})}catch(e){}
+      window.URL=U;
+    })();
     function rewrite(u){
       if(!u||typeof u!=='string')return u;
       if(/^(data:|blob:|javascript:|mailto:|about:|#)/i.test(u))return u;
@@ -2585,16 +2570,54 @@ function buildDoc(txt,final,local){
     var origFetch=window.fetch;
     window.fetch=function(input,init){
       var url=typeof input==='string'?input:(input&&input.url)||'';
-      var rw=rewrite(url);init=Object.assign({},init||{});
+      var rw=rewrite(url);init=Object.assign({},init||{});init.credentials='omit';
       var h=new Headers(init.headers||(typeof input!=='string'&&input.headers)||undefined);
       if(h.has('Authorization')){h.set('x-forward-authorization',h.get('Authorization'));h.delete('Authorization')}
       if(KEY)h.set('x-proxy-key',KEY);init.headers=h;
       return origFetch.call(this,rw,init);
     };
     var oo=XMLHttpRequest.prototype.open,os=XMLHttpRequest.prototype.send,oh=XMLHttpRequest.prototype.setRequestHeader;
+    try{Object.defineProperty(XMLHttpRequest.prototype,'withCredentials',{get:function(){return false},set:function(){},configurable:true})}catch(e){}
     XMLHttpRequest.prototype.open=function(m,u){this._wp=true;var a=[].slice.call(arguments);a[1]=rewrite(u);return oo.apply(this,a)};
     XMLHttpRequest.prototype.setRequestHeader=function(k,v){if(this._wp&&/^authorization$/i.test(k))k='x-forward-authorization';return oh.call(this,k,v)};
     XMLHttpRequest.prototype.send=function(){if(this._wp&&KEY)try{oh.call(this,'x-proxy-key',KEY)}catch(e){}return os.apply(this,arguments)};
+    /* webpack/Next load lazy chunks with script.setAttribute('src', '/_next/...') or link.href; route those through the proxy too */
+    (function(){
+      var sa=Element.prototype.setAttribute;
+      Element.prototype.setAttribute=function(n,v){
+        try{
+          var t=this.tagName,k=String(n).toLowerCase();
+          if(((k==='src')&&/^(SCRIPT|IMG|SOURCE|AUDIO|VIDEO)$/.test(t))||(k==='href'&&t==='LINK'))v=rewrite(String(v));
+        }catch(e){}
+        return sa.call(this,n,v);
+      };
+      var ld=Object.getOwnPropertyDescriptor(HTMLLinkElement.prototype,'href');
+      if(ld&&ld.set)Object.defineProperty(HTMLLinkElement.prototype,'href',{get:ld.get,set:function(v){return ld.set.call(this,rewrite(v))},configurable:true});
+    })();
+    (function(){
+      var nsa=Element.prototype.setAttribute,nga=Element.prototype.getAttribute;
+      function fixEl(n){
+        try{
+          if(!n||n.nodeType!==1)return;
+          if(n.tagName==='IFRAME'&&!nga.call(n,'allow'))nsa.call(n,'allow','fullscreen; autoplay; encrypted-media; picture-in-picture');
+          var t=n.tagName,k=t==='LINK'?'href':(/^(SCRIPT|IMG|SOURCE|AUDIO|VIDEO)$/.test(t)?'src':'');
+          if(!k)return;
+          if(t==='LINK'&&!/(stylesheet|preload|modulepreload|prefetch|icon)/i.test(nga.call(n,'rel')||''))return;
+          var v=nga.call(n,k);if(!v)return;
+          var r=rewrite(v);if(r&&r!==v)nsa.call(n,k,r);
+        }catch(e){}
+      }
+      function fixTree(n){fixEl(n);if(n&&n.querySelectorAll)n.querySelectorAll('script[src],link[href],img[src],source[src],audio[src],video[src],iframe').forEach(fixEl)}
+      ['appendChild','insertBefore','replaceChild'].forEach(function(k){
+        var o=Node.prototype[k];
+        Node.prototype[k]=function(a){fixTree(a);return o.apply(this,arguments)};
+      });
+      ['append','prepend'].forEach(function(k){
+        var o=Element.prototype[k];if(!o)return;
+        Element.prototype[k]=function(){[].forEach.call(arguments,function(a){if(a&&a.nodeType)fixTree(a)});return o.apply(this,arguments)};
+      });
+      try{new MutationObserver(function(ms){ms.forEach(function(m){m.addedNodes.forEach(fixTree)})}).observe(document,{childList:true,subtree:true})}catch(e){}
+    })();
     [HTMLImageElement,HTMLScriptElement,HTMLMediaElement,HTMLSourceElement].forEach(function(C){
       if(!C||!C.prototype)return;var d=Object.getOwnPropertyDescriptor(C.prototype,'src');
       if(d&&d.set)Object.defineProperty(C.prototype,'src',{get:d.get,set:function(v){return d.set.call(this,rewrite(v))},configurable:true});
@@ -4556,6 +4579,65 @@ function whatsNew(force){
   m.addEventListener('pointerdown',e=>{if(e.target===m)d()});m.addEventListener('keydown',e=>{if(e.key==='Escape'){e.stopPropagation();d()}});$('[data-c]',m).focus();
 }
 applyCloak();
+
+/* ============================== TV (vidlink.pro, loaded through the setup) ============================== */
+const TV_BASE='https://vidlink.pro';
+IC.tv='<rect width="48" height="48" rx="11" fill="#5b3fd1"/><rect x="9" y="12" width="30" height="21" rx="3.5" fill="none" stroke="#fff" stroke-width="3"/><path d="M21 17.5v10l8-5z" fill="#fff"/><path d="M17 38h14" stroke="#fff" stroke-width="3" stroke-linecap="round"/>';
+const tvId=v=>String(v||'').trim().replace(/[^A-Za-z0-9_-]/g,'');
+const tvUrl=it=>it.k==='tv'?`${TV_BASE}/tv/${it.id}/${it.s||1}/${it.e||1}`:`${TV_BASE}/movie/${it.id}`;
+APPS.tv={name:'TV',w:900,h:620,render:appTV};
+function appTV(b,w){
+  const lib=S.tvLib||(S.tvLib=[]);let tok=0,cur=null;
+  w.cleanup.push(()=>{tok++});
+  const label=it=>it.title||((it.k==='tv'?'Show ':'Movie ')+it.id);
+  const sub=it=>it.k==='tv'?`TV · S${it.s||1} E${it.e||1}`:'Movie';
+  b.innerHTML=`<div class="tvapp"><div class="tv-bar"><select id="tk" aria-label="Type"><option value="movie">Movie</option><option value="tv">TV show</option></select><input id="tid" placeholder="ID" spellcheck="false" autocomplete="off" aria-label="ID"><span class="tvse hidden"><input id="ts" type="number" min="1" value="1" aria-label="Season" title="Season"> <input id="te" type="number" min="1" value="1" aria-label="Episode" title="Episode"></span><input id="tt" placeholder="Title (optional)" spellcheck="false" autocomplete="off" aria-label="Title"><button class="tv-go" data-go>Play</button></div><div class="tv-body" id="tvb"></div></div>`;
+  const body=$('#tvb',b),kSel=$('#tk',b),se=$('.tvse',b);
+  kSel.onchange=()=>se.classList.toggle('hidden',kSel.value!=='tv');
+  function home(){
+    tok++;cur=null;w.setTitle('TV');
+    body.innerHTML=`<div class="tv-home">${lib.length?`<h3>Your library</h3><div class="tv-grid">${lib.map((x,i)=>`<button class="tv-card" data-p="${i}"><b>${esc(label(x))}</b><small>${esc(sub(x))}</small><span class="tv-rm" data-x="${i}" title="Remove">×</span></button>`).join('')}</div>`:`<div class="tv-empty">Pick Movie or TV show, enter an ID from your site, and press Play.<br>Titles you play are saved here.</div>`}</div>`;
+  }
+  function remember(it){
+    const i=lib.findIndex(x=>x.k===it.k&&x.id===it.id);
+    if(i>=0){const o=lib.splice(i,1)[0];it.title=it.title||o.title}
+    lib.unshift({k:it.k,id:it.id,title:it.title||'',s:it.s,e:it.e});lib.length=Math.min(lib.length,40);save();
+  }
+  async function play(it){
+    cur=it;const my=++tok;remember(it);w.setTitle(label(it)+' – TV');
+    const tvc=it.k==='tv';
+    body.innerHTML=`<div class="tv-player"><div class="tv-ctrl"><button class="tv-pill" data-home>← Library</button><span class="tv-title">${esc(label(it))}</span>${tvc?`<button class="tv-pill" data-ep="-1">◀ Prev</button><span>S${it.s} E${it.e}</span><button class="tv-pill" data-ep="1">Next ▶</button>`:''}<span class="sp"></span><button class="tv-pill" data-reload>Reload</button></div><div class="tv-stage" id="tvs"></div></div>`;
+    const st=$('#tvs',b),msg=m=>{st.innerHTML=`<div class="wmsg">${m}</div>`};
+    if(!localStorage.getItem('proxyUrl'))return msg('<b>Set your setup URL first</b><br>TV loads through your Chips setup.<br><button class="btn fill" data-set>Open Settings</button>');
+    msg('Loading…');
+    try{
+      const url=tvUrl(it),res=await proxyFetch(url,{headers:{Accept:'text/html,application/xhtml+xml,*/*'}});
+      if(!res.ok)throw await proxyError(res);
+      const final=res.headers.get('x-final-url')||url,txt=await res.text();
+      if(tok!==my)return;
+      const d=buildDoc(txt,final,false),f=document.createElement('iframe');
+      f.setAttribute('sandbox','allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-pointer-lock');
+      f.setAttribute('allow','fullscreen; autoplay; encrypted-media; picture-in-picture');f.setAttribute('allowfullscreen','');
+      f.srcdoc=d.srcdoc;st.innerHTML='';st.appendChild(f);
+    }catch(er){if(tok===my)msg(`<b>Couldn’t load this title</b><br>${esc(er.message||String(er))}`)}
+  }
+  function go(){
+    const id=tvId($('#tid',b).value);if(!id)return toast('Enter an ID first','TV');
+    const k=kSel.value;play({k,id,title:$('#tt',b).value.trim(),s:Math.max(1,+$('#ts',b).value||1),e:Math.max(1,+$('#te',b).value||1)});
+  }
+  b.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.matches('.tv-bar input'))go()});
+  b.addEventListener('click',e=>{
+    const t=e.target;
+    if(t.closest('[data-go]'))return go();
+    if(t.closest('[data-set]'))return openApp('settings');
+    if(t.closest('[data-home]'))return home();
+    if(t.closest('[data-reload]')&&cur)return play(cur);
+    const ep=t.closest('[data-ep]');if(ep&&cur){cur.e=Math.max(1,(cur.e||1)+ +ep.dataset.ep);return play(cur)}
+    const x=t.closest('[data-x]');if(x){lib.splice(+x.dataset.x,1);save();return home()}
+    const p=t.closest('[data-p]');if(p){const it={...lib[+p.dataset.p]};kSel.value=it.k;kSel.onchange();$('#tid',b).value=it.id;$('#tt',b).value=it.title||'';$('#ts',b).value=it.s||1;$('#te',b).value=it.e||1;return play(it)}
+  });
+  home();
+}
 
 /* ============================== clock / battery / boot ============================== */
 function tickClock(){
