@@ -1,6 +1,8 @@
 // ChromisOS proxy v2
 // v1: original by Henry. v2: follows 20 redirects, routes Web Worker requests (incl. revoked blob workers),
 //     passes file lengths through, never rewrites partial (206) responses.
+// v3: client cookie jar (document.cookie + fetch/XHR), Request-aware fetch, history/innerHTML/sendBeacon/EventSource hooks,
+//     meta-refresh rewriting, and per-host memory of which browser identity worked (fewer retries).
 // Every response carries `x-proxy-version`, so you can check which version is deployed.
 //
 // Supabase Edge Function: generic CORS proxy with HTML/CSS rewriting
@@ -29,7 +31,7 @@
 //
 // Callers may also send: x-forward-cookie (cookies for the target), x-forward-authorization
 
-const PROXY_VERSION = "2";
+const PROXY_VERSION = "3";
 const ALLOWED_ORIGINS = list(Deno.env.get("ALLOWED_ORIGINS") ?? "*");
 const ALLOWED_HOSTS = list(Deno.env.get("ALLOWED_HOSTS") ?? "");
 const PROXY_KEY = Deno.env.get("PROXY_KEY") ?? "";
@@ -241,6 +243,182 @@ const URL_ATTRS = new Set([
 ]);
 const SRCSET_ATTRS = new Set(["srcset", "data-srcset", "imagesrcset"]);
 
+// ---- Client runtime (injected after the base shim). Serialized with .toString(): keep it self-contained. ----
+// deno-lint-ignore no-explicit-any
+function runtime(P: string, B0: string) {
+  // deno-lint-ignore no-explicit-any
+  const W: any = window, OU = URL, mem: any = {};
+  let B = B0;
+  const SKIP = /^(data:|blob:|javascript:|mailto:|tel:|about:|#)/i;
+  const tgt = (s: string): URL => {
+    const u = new OU(s);
+    return s.indexOf(P) === 0 ? new OU(u.searchParams.get("url") || B) : u;
+  };
+  // Resolve against the real page URL; returns an absolute string, or null for things we leave alone
+  // deno-lint-ignore no-explicit-any
+  const abs = (u: any): string | null => {
+    try {
+      const s = u instanceof OU ? u.href : typeof u === "string" ? u.trim() : u && u.url;
+      if (!s || typeof s !== "string" || SKIP.test(s)) return null;
+      if (s.indexOf(P) === 0) return s;
+      let a = new OU(s, B);
+      if (a.origin === location.origin && a.origin !== "null") a = new OU(a.pathname + a.search + a.hash, B);
+      return /^https?:$/.test(a.protocol) ? a.href : null;
+    } catch {
+      return null;
+    }
+  };
+  const px = (a: string) => (a.indexOf(P) === 0 ? a : P + "?url=" + encodeURIComponent(a));
+
+  // Cookie jar per target host (localStorage, in-memory fallback for sandboxed iframes)
+  const jar = (h: string): Record<string, string> => {
+    try {
+      return JSON.parse(localStorage.getItem("__pxc:" + h) || "{}");
+    } catch {
+      return mem[h] || {};
+    }
+  };
+  const save = (h: string, j: Record<string, string>) => {
+    mem[h] = j;
+    try {
+      localStorage.setItem("__pxc:" + h, JSON.stringify(j));
+    } catch { /* sandboxed */ }
+  };
+  const cookieFor = (h: string) => Object.entries(jar(h)).map(([k, v]) => k + "=" + v).join("; ");
+  const absorb = (h: string, hdr: string | null) => {
+    if (!hdr) return;
+    try {
+      const j = jar(h);
+      for (const [n, v] of JSON.parse(decodeURIComponent(hdr))) {
+        if (v === null) delete j[n];
+        else j[n] = v;
+      }
+      save(h, j);
+    } catch { /* ignore */ }
+  };
+  try {
+    Object.defineProperty(Document.prototype, "cookie", {
+      configurable: true,
+      get() {
+        return cookieFor(new OU(B).hostname);
+      },
+      set(v: string) {
+        const nv = String(v).split(";")[0], i = nv.indexOf("=");
+        if (i < 1) return;
+        const h = new OU(B).hostname, j = jar(h), n = nv.slice(0, i).trim();
+        if (/;\s*max-age\s*=\s*(0|-)/i.test(String(v))) delete j[n];
+        else j[n] = nv.slice(i + 1).trim();
+        save(h, j);
+      },
+    });
+  } catch { /* ignore */ }
+
+  // fetch: handles Request objects, sends the jar, stores Set-Cookie echoes
+  const f = W.fetch;
+  if (f) {
+    // deno-lint-ignore no-explicit-any
+    W.fetch = function (this: any, i: any, o?: any) {
+      const a = abs(i);
+      if (!a) return f.call(this, i, o);
+      const h = tgt(a).hostname, c = cookieFor(h);
+      const init = Object.assign({}, o);
+      const hd = new Headers(init.headers || (i && i.headers) || undefined);
+      if (c) hd.set("x-forward-cookie", c);
+      init.headers = hd;
+      const arg = i instanceof Request ? new Request(px(a), i) : px(a);
+      return f.call(this, arg, init).then((r: Response) => {
+        absorb(h, r.headers.get("x-set-cookie"));
+        return r;
+      });
+    };
+  }
+  const xo = XMLHttpRequest.prototype.open, xs = XMLHttpRequest.prototype.send;
+  // deno-lint-ignore no-explicit-any
+  XMLHttpRequest.prototype.open = function (this: any, m: string, u: any) {
+    const a = abs(u);
+    this.__h = a ? tgt(a).hostname : "";
+    // deno-lint-ignore no-explicit-any
+    const args: any = arguments;
+    args[1] = a ? px(a) : u;
+    return xo.apply(this, args);
+  };
+  // deno-lint-ignore no-explicit-any
+  XMLHttpRequest.prototype.send = function (this: any, b?: any) {
+    const h = this.__h;
+    if (h) {
+      const c = cookieFor(h);
+      if (c) try { this.setRequestHeader("x-forward-cookie", c); } catch { /* ignore */ }
+      this.addEventListener("loadend", () => absorb(h, this.getResponseHeader("x-set-cookie")));
+    }
+    return xs.call(this, b);
+  };
+
+  // SPA navigation: keep the proxy URL valid, remember the real page URL for later relative URLs
+  for (const k of ["pushState", "replaceState"] as const) {
+    const o = history[k];
+    // deno-lint-ignore no-explicit-any
+    history[k] = function (this: any, st: any, t: string, u?: any) {
+      if (u != null) {
+        try {
+          const a = abs(u);
+          if (a) {
+            B = tgt(a).href;
+            return o.call(this, st, t, px(a));
+          }
+        } catch { /* fall through */ }
+      }
+      return o.call(this, st, t, u);
+    };
+  }
+
+  // Beacons and event streams
+  const sb = navigator.sendBeacon;
+  // deno-lint-ignore no-explicit-any
+  if (sb) navigator.sendBeacon = function (this: any, u: any, d?: any) {
+    const a = abs(u);
+    return sb.call(navigator, a ? px(a) : u, d);
+  };
+  const ES = W.EventSource;
+  if (ES) {
+    W.EventSource = class extends ES {
+      // deno-lint-ignore no-explicit-any
+      constructor(u: any, o?: any) {
+        const a = abs(u);
+        super(a ? px(a) : u, o);
+      }
+    };
+  }
+
+  // HTML strings inserted by scripts: proxy src/poster/<link href> before the browser starts loading them
+  // deno-lint-ignore no-explicit-any
+  const fix = (_m: string, a: string, q: string, v: string) => {
+    const x = abs(v.replace(/&amp;/g, "&"));
+    return a + q + (x ? px(x) : v) + q;
+  };
+  const rh = (h: unknown) =>
+    typeof h !== "string" ? h : h
+      .replace(/(\s(?:src|poster)\s*=\s*)(["'])(.*?)\2/gi, fix)
+      .replace(/(<link\b[^>]*?\shref\s*=\s*)(["'])(.*?)\2/gi, fix);
+  for (const p of ["innerHTML", "outerHTML"]) {
+    const d = Object.getOwnPropertyDescriptor(Element.prototype, p);
+    if (d && d.set) {
+      const set = d.set;
+      Object.defineProperty(Element.prototype, p, {
+        configurable: true,
+        enumerable: d.enumerable,
+        get: d.get,
+        set(v) {
+          set.call(this, rh(v));
+        },
+      });
+    }
+  }
+  const iah = Element.prototype.insertAdjacentHTML;
+  Element.prototype.insertAdjacentHTML = function (pos: InsertPosition, h: string) {
+    return iah.call(this, pos, rh(h) as string);
+  };
+}
+
 function rewriteHtml(html: string, base: URL, proxy: string): string {
   // Content that would break or fight the rewriting
   html = html.replace(/<base\b[^>]*>/gi, "");
@@ -287,6 +465,9 @@ function rewriteHtml(html: string, base: URL, proxy: string): string {
           return wrap(absolute(val, base)); // <a>, <area>: keep pointing at the real site
         }
         if (n === "action") return wrap(absolute(val, base));
+        if (n === "content" && t === "meta" && /^\s*\d+\s*;\s*url\s*=/i.test(val)) {
+          return wrap(val.replace(/(url\s*=\s*)(['"]?)([^'"]+)\2/i, (_x, a: string, q: string, u: string) => a + q + absolute(u, base) + q));
+        }
         return _am;
       },
     );
@@ -335,8 +516,10 @@ var l=String(n).toLowerCase();if(this.tagName!=="IFRAME"&&(l==="src"||(l==="href
 var d=Object.getOwnPropertyDescriptor(x[0].prototype,x[1]);if(!d||!d.set)return;
 Object.defineProperty(x[0].prototype,x[1],{configurable:true,enumerable:d.enumerable,get:d.get,set:function(v){d.set.call(this,px(v))}})});
 })();</script>`;
-  if (/<head\b[^>]*>/i.test(html)) html = html.replace(/<head\b[^>]*>/i, (m) => m + shim);
-  else html = shim + html;
+  const esc = (v: string) => JSON.stringify(v).replace(/</g, "\\u003c");
+  const rt = "<script>(" + runtime.toString() + ")(" + esc(proxy) + "," + esc(base.toString()) + ")</script>";
+  if (/<head\b[^>]*>/i.test(html)) html = html.replace(/<head\b[^>]*>/i, (m) => m + shim + rt);
+  else html = shim + rt + html;
   return html;
 }
 
@@ -390,6 +573,13 @@ interface Attempt {
   p: Profile;
   ref: "origin" | "none" | "google";
   nav: boolean; // pretend to be a top-level page navigation
+}
+
+// Remembers which attempt worked for a host so the next request starts there (per warm isolate)
+const GOOD = new Map<string, number>();
+function orderedAttempts(host: string): Attempt[] {
+  const l = ATTEMPTS.slice(0, MAX_ATTEMPTS), g = GOOD.get(host);
+  return g !== undefined && g < l.length ? [l[g], ...l.filter((_, i) => i !== g)] : l;
 }
 
 // Tried in order until one isn't blocked
@@ -462,6 +652,7 @@ interface FollowResult {
   current: URL;
   method: string;
   tooMany: boolean;
+  events: [string, string | null][]; // Set-Cookie changes for the requested host, echoed to the client jar
 }
 
 /** One full attempt: follow redirects manually (re-checking SSRF each hop) with a per-request cookie jar. */
@@ -481,6 +672,7 @@ async function fetchFollow(
   let m = method;
   let res!: Response;
   const seen = new Set<string>(); // url + cookies at each hop: the same pair twice is a real loop
+  const events: [string, string | null][] = [];
 
   for (let i = 0; i <= MAX_REDIRECTS; i++) {
     await assertSafeTarget(current);
@@ -519,7 +711,11 @@ async function fetchFollow(
       if (eq < 1) continue;
       const host = current.hostname;
       if (!jar.has(host)) jar.set(host, new Map());
-      jar.get(host)!.set(nv.slice(0, eq).trim(), nv.slice(eq + 1).trim());
+      const cn = nv.slice(0, eq).trim(), cv = nv.slice(eq + 1).trim();
+      const gone = /;\s*max-age\s*=\s*(0|-)/i.test(line);
+      if (gone) jar.get(host)!.delete(cn);
+      else jar.get(host)!.set(cn, cv);
+      if (host === target.hostname) events.push([cn, gone ? null : cv]);
     }
 
     const loc = res.headers.get("location");
@@ -529,14 +725,14 @@ async function fetchFollow(
       } catch { /* ignore */ }
       current = new URL(loc, current);
       const sig = current.toString() + "|" + [...(jar.get(current.hostname) ?? [])].join(";");
-      if (seen.has(sig)) return { res, current, method: m, tooMany: true };
+      if (seen.has(sig)) return { res, current, method: m, tooMany: true, events };
       seen.add(sig);
       if (res.status === 303 || ((res.status === 301 || res.status === 302) && m === "POST")) m = "GET";
       continue;
     }
-    return { res, current, method: m, tooMany: false };
+    return { res, current, method: m, tooMany: false, events };
   }
-  return { res, current, method: m, tooMany: true };
+  return { res, current, method: m, tooMany: true, events };
 }
 
 const STRIP_REQ = new Set([
@@ -653,7 +849,7 @@ Deno.serve(async (req: Request) => {
     // Retry ladder (only for idempotent requests): different browser identity each time
     const canRetry = req.method === "GET" || req.method === "HEAD";
     const plan: { a: Attempt; via: boolean }[] = canRetry
-      ? ATTEMPTS.slice(0, MAX_ATTEMPTS).map((a) => ({ a, via: false }))
+      ? orderedAttempts(target.hostname).map((a) => ({ a, via: false }))
       : [{ a: ATTEMPTS[0], via: false }];
     // Last resort: same request through a residential/upstream proxy, if configured
     if (canRetry && getClient()) plan.push({ a: ATTEMPTS[1], via: true });
@@ -661,6 +857,7 @@ Deno.serve(async (req: Request) => {
     let result: FollowResult | null = null;
     let lastErr = "";
     let tried = 0;
+    let winner: Attempt | null = null;
     const started = Date.now();
 
     for (const step of plan) {
@@ -683,11 +880,20 @@ Deno.serve(async (req: Request) => {
         } catch { /* ignore */ }
       }
       result = r;
+      winner = step.a;
       if (r.tooMany || !RETRY_STATUS.has(r.res.status)) break;
     }
 
     if (!result) return fail(502, lastErr || "No response");
     if (result.tooMany) return fail(502, "Too many redirects");
+
+    if (winner && !RETRY_STATUS.has(result.res.status)) {
+      const wi = ATTEMPTS.indexOf(winner);
+      if (GOOD.get(target.hostname) !== wi) {
+        if (GOOD.size > 500) GOOD.clear();
+        GOOD.set(target.hostname, wi);
+      }
+    }
 
     const { res, current } = result;
 
@@ -698,6 +904,10 @@ Deno.serve(async (req: Request) => {
     out.set("x-final-url", current.toString());
     out.set("x-proxy-attempts", String(tried));
     out.set("x-upstream-status", String(res.status));
+    if (result.events.length) {
+      const v = encodeURIComponent(JSON.stringify(result.events));
+      if (v.length < 6000) out.set("x-set-cookie", v);
+    }
 
     // Rewrite HTML and CSS so every subresource also goes through the proxy
     const ct = res.headers.get("content-type") ?? "";
