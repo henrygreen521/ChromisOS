@@ -1631,7 +1631,6 @@ function openFile(parts){
 const WALLPAPERS={classic:'Classic',dusk:'Dusk',aurora:'Aurora',ocean:'Ocean',graphite:'Graphite',sunrise:'Sunrise',stars:'Starfield',flow:'Flow'};
 const ACCENTS=[ACC0,'#1a73e8','#c5221f','#9334e6','#e37400','#007b83'];
 const APPS={
-  tv: { name: 'TV', w: 960, h: 620, render: appTv },
   web:{name:'Chrome',w:1000,h:640,render:appWeb,onreopen:(w,o)=>{if(o.file)w.openFile(o.file);else if(o.url)w.openUrl(o.url)}},
   files:{name:'Files',w:840,h:540,multi:1,render:appFiles},
   calendar:{name:'Calendar',w:820,h:540,render:appCalendar},
