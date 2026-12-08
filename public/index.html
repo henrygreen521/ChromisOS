@@ -2795,6 +2795,13 @@ function appWeb(b,w,o){
     msgv(t,'Loading '+url.replace(/^https?:\/\//,'').slice(0,60)+'…');
     try{
       const res=await proxyFetch(url,{headers:{'Accept':'text/html,application/xhtml+xml,*/*'}});
+      if(res.status===429){
+        const host=hostOf(res.headers.get('x-final-url')||url)||hostOf(url);
+        T(t,{loading:false,title:'Rate limited'});
+        t.el.innerHTML=`<div class="wmsg err"><b>${esc(host)} is rate limiting the proxy</b><br>Too many requests from the proxy address. Wait about a minute, then reload.<br><button class="btn fill" data-rl429>Reload</button></div>`;
+        const rl=t.el.querySelector('[data-rl429]');if(rl)rl.onclick=()=>go(t,{q:url});
+        return;
+      }
       if(!res.ok)throw await proxyError(res);
       const final=res.headers.get('x-final-url')||url,ct=(res.headers.get('content-type')||'').toLowerCase();
       if(t.tok!==my)return;
