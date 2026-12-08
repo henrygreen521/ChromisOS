@@ -3,11 +3,14 @@
 //     passes file lengths through, never rewrites partial (206) responses.
 // v3: client cookie jar (document.cookie + fetch/XHR), Request-aware fetch, history/innerHTML/sendBeacon/EventSource hooks,
 //     meta-refresh rewriting, and per-host memory of which browser identity worked (fewer retries).
+// v4: target URLs in the path (/https/example.com/a?b=1) instead of ?url=, so relative links,
+//     module imports, workers and redirects resolve to the right target with no rewriting.
+//     ?url= still works, so old setup URLs keep going.
 // Every response carries `x-proxy-version`, so you can check which version is deployed.
 //
 // Supabase Edge Function: generic CORS proxy with HTML/CSS rewriting
-// Usage: https://<project-ref>.supabase.co/functions/v1/proxy?url=<encoded target URL>
-// (or send the target in an `x-target-url` header)
+// Usage: https://<project-ref>.supabase.co/functions/v1/proxy/https/example.com/a?b=1
+// (old form: ?url=<encoded target URL>; or send the target in an `x-target-url` header)
 // Add &raw=1 to skip rewriting and get the response untouched.
 // Add &json=1 to get mirror redirects as JSON ({ "redirect": "..." }) instead of a redirecting page.
 //
@@ -31,7 +34,15 @@
 //
 // Callers may also send: x-forward-cookie (cookies for the target), x-forward-authorization
 
-const PROXY_VERSION = "3";
+// Browser globals used only by runtime(). That function is sent to the page with .toString()
+// and runs in the browser, so these names must exist here for the type check only.
+declare const Document: any;
+declare const Element: any;
+declare const XMLHttpRequest: any;
+declare const history: any;
+type InsertPosition = string;
+
+const PROXY_VERSION = "4";
 const ALLOWED_ORIGINS = list(Deno.env.get("ALLOWED_ORIGINS") ?? "*");
 const ALLOWED_HOSTS = list(Deno.env.get("ALLOWED_HOSTS") ?? "");
 const PROXY_KEY = Deno.env.get("PROXY_KEY") ?? "";
@@ -40,9 +51,7 @@ const TIMEOUT_MS = 25_000;
 
 // Sites that should be opened from their own mirror instead of being proxied.
 // Extra entries via secret: REDIRECTS="host=https://mirror.example,host2=https://other.example"
-const REDIRECTS: Record<string, string> = {
-  "tboi.online": "https://tboi.henrymance521.workers.dev",
-};
+const REDIRECTS: Record<string, string> = {};
 for (const pair of (Deno.env.get("REDIRECTS") ?? "").split(",")) {
   const i = pair.indexOf("=");
   if (i > 0) REDIRECTS[pair.slice(0, i).trim().toLowerCase()] = pair.slice(i + 1).trim().replace(/\/+$/, "");
@@ -52,6 +61,9 @@ for (const pair of (Deno.env.get("REDIRECTS") ?? "").split(",")) {
 // Extra entries via secret: MIRRORS="host=https://mirror.example"
 const MIRRORS: Record<string, string> = {
   "youtube.com": "https://inv.nadeko.net",
+  // tboi.online serves the same game as this Worker copy. Proxy the copy, do not bounce the tab:
+  // a redirect page cannot run a 50 MB WebAssembly game inside the desktop.
+  "tboi.online": "https://tboi.henrymance521.workers.dev",
 };
 for (const pair of (Deno.env.get("MIRRORS") ?? "").split(",")) {
   const i = pair.indexOf("=");
@@ -175,10 +187,21 @@ async function assertSafeTarget(u: URL) {
 
 // ---- URL / HTML / CSS rewriting ----
 
+// Target in the path: /https/host/path?query. The first /https/ or /http/ segment marks the target.
+const PATH_TARGET = /\/(https?)\/([^/?#].*)$/i;
+
+function targetFromPath(pathname: string): { raw: string; index: number } | null {
+  const m = PATH_TARGET.exec(pathname);
+  if (!m) return null;
+  return { raw: m[1].toLowerCase() + "://" + m[2], index: m.index };
+}
+
+/** The proxy's own URL, without the target part: the base for every rewritten address. */
 function proxyBase(reqUrl: URL): string {
   const explicit = Deno.env.get("PROXY_PUBLIC_URL");
   if (explicit) return explicit.replace(/\/+$/, "");
-  const path = reqUrl.pathname.replace(/\/+$/, "");
+  const t = targetFromPath(reqUrl.pathname);
+  const path = (t ? reqUrl.pathname.slice(0, t.index) : reqUrl.pathname).replace(/\/+$/, "");
   const sb = Deno.env.get("SUPABASE_URL");
   if (sb) {
     const prefix = path.startsWith("/functions/v1") ? "" : "/functions/v1";
@@ -200,7 +223,7 @@ function px(u: string, base: URL, proxy: string): string {
   try {
     const abs = new URL(t, base);
     if (abs.protocol !== "http:" && abs.protocol !== "https:") return u;
-    return proxy + "?url=" + encodeURIComponent(abs.toString());
+    return proxy + "/" + abs.protocol.slice(0, -1) + "/" + abs.host + abs.pathname + abs.search + abs.hash;
   } catch {
     return u;
   }
@@ -251,8 +274,11 @@ function runtime(P: string, B0: string) {
   let B = B0;
   const SKIP = /^(data:|blob:|javascript:|mailto:|tel:|about:|#)/i;
   const tgt = (s: string): URL => {
-    const u = new OU(s);
-    return s.indexOf(P) === 0 ? new OU(u.searchParams.get("url") || B) : u;
+    if (s.indexOf(P) === 0) {
+      const m = /^\/(https?)\/(.+)$/i.exec(s.slice(P.length));
+      if (m) return new OU(m[1].toLowerCase() + "://" + m[2]);
+    }
+    return new OU(s);
   };
   // Resolve against the real page URL; returns an absolute string, or null for things we leave alone
   // deno-lint-ignore no-explicit-any
@@ -268,7 +294,11 @@ function runtime(P: string, B0: string) {
       return null;
     }
   };
-  const px = (a: string) => (a.indexOf(P) === 0 ? a : P + "?url=" + encodeURIComponent(a));
+  const px = (a: string) => {
+    if (a.indexOf(P) === 0) return a;
+    const u = new OU(a);
+    return P + "/" + u.protocol.slice(0, -1) + "/" + u.host + u.pathname + u.search + u.hash;
+  };
 
   // Cookie jar per target host (localStorage, in-memory fallback for sandboxed iframes)
   const jar = (h: string): Record<string, string> => {
@@ -372,11 +402,12 @@ function runtime(P: string, B0: string) {
   }
 
   // Beacons and event streams
-  const sb = navigator.sendBeacon;
+  const nav: any = navigator; // sendBeacon is not in Deno's Navigator type
+  const sb = nav.sendBeacon;
   // deno-lint-ignore no-explicit-any
-  if (sb) navigator.sendBeacon = function (this: any, u: any, d?: any) {
+  if (sb) nav.sendBeacon = function (this: any, u: any, d?: any) {
     const a = abs(u);
-    return sb.call(navigator, a ? px(a) : u, d);
+    return sb.call(nav, a ? px(a) : u, d);
   };
   const ES = W.EventSource;
   if (ES) {
@@ -486,14 +517,14 @@ if(!t||/^(data:|blob:|javascript:|mailto:|tel:|about:|#)/i.test(t)||t.indexOf(P)
 var a=new OU(t,B);
 if(a.origin===location.origin&&a.origin!=="null")a=new OU(a.pathname+a.search+a.hash,B);
 if(a.protocol!=="http:"&&a.protocol!=="https:")return u;
-return P+"?url="+encodeURIComponent(a.href)}catch(e){return u}}
+return P+"/"+a.protocol.slice(0,-1)+"/"+a.host+a.pathname+a.search+a.hash}catch(e){return u}}
 var of=window.fetch;if(of)window.fetch=function(i,o){if(typeof i==="string"||i instanceof URL)i=px(i);return of.call(this,i,o)};
 var ox=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){arguments[1]=px(u);return ox.apply(this,arguments)};
 function wpre(C){var OU=self.URL,P=C.P,B=C.B;
 function px(u){try{if(u instanceof OU)u=u.href;else if(u&&typeof u==="object"&&u.url)u=u.url;if(typeof u!=="string")return u;var t=u.trim();
 if(!t||/^(data:|blob:|javascript:|about:)/i.test(t)||t.indexOf(P)===0)return u;
 var a=new OU(t,B);if(C.H&&a.origin===C.H)a=new OU(a.pathname+a.search+a.hash,B);
-if(a.protocol!=="http:"&&a.protocol!=="https:")return u;return P+"?url="+encodeURIComponent(a.href)}catch(e){return u}}
+if(a.protocol!=="http:"&&a.protocol!=="https:")return u;return P+"/"+a.protocol.slice(0,-1)+"/"+a.host+a.pathname+a.search+a.hash}catch(e){return u}}
 var f=self.fetch;if(f)self.fetch=function(i,o){if(i&&typeof i==="object"&&!(i instanceof OU)&&i.url){var r=px(i.url);if(r!==i.url)i=new Request(r,i)}else i=px(i);return f.call(this,i,o)};
 if(self.XMLHttpRequest){var xo=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){arguments[1]=px(u);return xo.apply(this,arguments)}}
 if(self.importScripts){var is=self.importScripts;self.importScripts=function(){return is.apply(this,[].map.call(arguments,px))}}
@@ -770,18 +801,22 @@ Deno.serve(async (req: Request) => {
   }
 
   const reqUrl = new URL(req.url);
+  // Path form first (/https/host/path?query), then the old ?url= form and the x-target-url header.
   // Shortcut: ?search=cats  ->  DuckDuckGo results for "cats"
-  const searchQ = reqUrl.searchParams.get("search");
-  const raw = reqUrl.searchParams.get("url") ?? req.headers.get("x-target-url") ??
-    (searchQ ? "https://duckduckgo.com/?q=" + encodeURIComponent(searchQ) : null);
+  const pathTarget = targetFromPath(reqUrl.pathname);
+  const searchQ = pathTarget ? null : reqUrl.searchParams.get("search");
+  const raw = pathTarget
+    ? pathTarget.raw + reqUrl.search
+    : reqUrl.searchParams.get("url") ?? req.headers.get("x-target-url") ??
+      (searchQ ? "https://duckduckgo.com/?q=" + encodeURIComponent(searchQ) : null);
   if (!raw) {
     return fail(
       400,
-      "Missing ?url= parameter. Usage: " + reqUrl.origin + reqUrl.pathname +
-        "?url=" + encodeURIComponent("https://api.github.com"),
+      "Missing target. Use " + proxyBase(reqUrl) + "/https/example.com/ or ?url=" +
+        encodeURIComponent("https://example.com"),
     );
   }
-  const noRewrite = reqUrl.searchParams.get("raw") === "1";
+  const noRewrite = !pathTarget && reqUrl.searchParams.get("raw") === "1";
 
   let target: URL;
   try {
@@ -803,7 +838,7 @@ Deno.serve(async (req: Request) => {
   if (mirror) {
     const h = new Headers(cors);
     h.set("x-redirect-to", mirror);
-    const wantsJson = reqUrl.searchParams.get("json") === "1";
+    const wantsJson = !pathTarget && reqUrl.searchParams.get("json") === "1";
     const isNav = callerMode === "navigate" || ["iframe", "document", "frame"].includes(callerDest);
 
     if (isNav && !wantsJson) {

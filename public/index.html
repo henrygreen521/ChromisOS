@@ -1060,6 +1060,13 @@ html.dbg-outline *:not(html):not(body){outline:1px solid rgba(255,61,113,.28)}
 
 <script>
 /* ============================== proxy ============================== */
+/* Target goes in the path (/https/host/path), so relative links, module imports and workers
+   inside the page resolve to the right target. The proxy accepts the old ?url= form too. */
+function proxyUrlFor(u){
+  const b=localStorage.getItem('proxyUrl');if(!b)return u;
+  try{const a=new URL(u);if(a.protocol!=='http:'&&a.protocol!=='https:')return u;
+    return b+'/'+a.protocol.slice(0,-1)+'/'+a.host+a.pathname+a.search+a.hash}catch{return u}
+}
 function proxyFetch(targetUrl, options = {}) {
   const base = localStorage.getItem("proxyUrl");
   if (!base) throw new Error("Set your setup URL first");
@@ -1070,10 +1077,10 @@ function proxyFetch(targetUrl, options = {}) {
   }
   const key = localStorage.getItem("proxyKey");
   if (key) headers.set("x-proxy-key", key);
-  return fetch(base + "?url=" + encodeURIComponent(targetUrl), { ...options, headers });
+  return fetch(proxyUrlFor(targetUrl), { ...options, headers });
 }
-/* URL for tags (<img>, <link>) that can't send headers; empty if no proxy yet */
-function proxyTagUrl(u){const b=localStorage.getItem("proxyUrl");return b?b+"?url="+encodeURIComponent(u):u}
+/* URL for tags (<img>, <link>) that can't send headers; unchanged if no proxy yet */
+const proxyTagUrl=proxyUrlFor;
 function saveProxy(url,key){
   url=(url||'').trim().replace(/\/+$/,'');
   if(!/^https:\/\/\S+$/i.test(url))throw new Error('Setup URL must start with https://');
@@ -2581,7 +2588,7 @@ function buildDoc(txt,final,local){
       if(/^(data:|blob:|javascript:|mailto:|about:|#)/i.test(u))return u;
       if(PX&&u.indexOf(PX)===0)return u;
       if(LOCAL&&!/^(https?:)?\\/\\//i.test(u))return u;
-      try{var full=new URL(u,FINAL).href;if(!/^https?:/i.test(full))return u;return PX?PX+'?url='+encodeURIComponent(full):full}catch(e){return u}
+      try{var f=new URL(u,FINAL);if(!/^https?:/i.test(f.href))return u;return PX?PX+'/'+f.protocol.slice(0,-1)+'/'+f.host+f.pathname+f.search+f.hash:f.href}catch(e){return u}
     }
     var origFetch=window.fetch;
     window.fetch=function(input,init){
