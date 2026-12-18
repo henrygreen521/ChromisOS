@@ -6717,6 +6717,528 @@ async function wpAuto(){
 }
 const wpAbout=()=>WP.last&&WP.last.state==='new'?'Update available':'Up to date';
 
+/* ============================== game launcher: download once, keep it, play ============================== */
+/* Each game is ONE html file in games/ next to this page. It is saved in this browser (IndexedDB) and runs in a sandbox that
+   can't read anything the OS stores; its localStorage and its Unity/Emscripten save files are bridged to its own save slot. Patches can add games: GameHub.add(id,{…}).
+   GAMES_BASE: also set this to a full https://…/games/ address if people open this page as a downloaded file. */
+var GAMES_BASE='';
+var GameHub=(function(){
+  const list={},live=new Set();
+  const mb=n=>(n/1048576).toFixed(1)+' MB';
+  function db(mode,fn){return new Promise((res,rej)=>{let o;try{o=indexedDB.open('chromis-games',1)}catch(e){return rej(e)}
+    o.onupgradeneeded=()=>o.result.createObjectStore('kv');o.onerror=()=>rej(o.error);
+    o.onsuccess=()=>{const d=o.result,tx=d.transaction('kv',mode),r=fn(tx.objectStore('kv'));tx.oncomplete=()=>{d.close();res(r.result)};tx.onerror=tx.onabort=()=>{d.close();rej(tx.error)}}})}
+  const get=k=>db('readonly',s=>s.get(k)),put=(k,v)=>db('readwrite',s=>s.put(v,k)),del=k=>db('readwrite',s=>s.delete(k));
+
+  /* runs INSIDE the game page, before its own scripts */
+  function hook(seed,id){
+    function store(init,send){
+      const m=new Map(init),api={
+        getItem:k=>m.has(String(k))?m.get(String(k)):null,
+        setItem:(k,v)=>{k=String(k);v=String(v);m.set(k,v);send&&send('set',k,v)},
+        removeItem:k=>{k=String(k);if(m.delete(k)&&send)send('del',k)},
+        clear:()=>{m.clear();send&&send('clear')},
+        key:i=>[...m.keys()][i]??null};
+      return new Proxy(api,{
+        get:(t,k)=>k==='length'?m.size:k in t?t[k]:typeof k==='string'&&m.has(k)?m.get(k):undefined,
+        set:(t,k,v)=>{api.setItem(k,v);return true},
+        has:(t,k)=>k in t||m.has(k),
+        deleteProperty:(t,k)=>{api.removeItem(k);return true},
+        ownKeys:()=>[...m.keys(),...Object.keys(api).filter(k=>!m.has(k))],
+        getOwnPropertyDescriptor:(t,k)=>m.has(k)?{value:m.get(k),writable:true,enumerable:true,configurable:true}:k in t?{value:t[k],writable:true,enumerable:false,configurable:true}:undefined});
+    }
+    const send=(op,k,v)=>parent.postMessage({gl:op,k,v},'*');
+    Object.defineProperty(window,'localStorage',{value:store(seed,send),configurable:true});
+    Object.defineProperty(window,'sessionStorage',{value:store([],null),configurable:true});
+    // a sandboxed page may not touch Cache Storage; give games an always-empty one (the file is already saved by the launcher)
+    const noCache={match:async()=>undefined,matchAll:async()=>[],add:async()=>{},addAll:async()=>{},put:async()=>{},delete:async()=>false,keys:async()=>[]};
+    try{Object.defineProperty(window,'caches',{configurable:true,value:{open:async()=>noCache,match:async()=>undefined,has:async()=>false,delete:async()=>false,keys:async()=>[]}})}catch{}
+    /* Unity names its save folder after the page address, and ours changes every launch: give it a fixed one */
+    try{Object.defineProperty(document,'URL',{value:'https://game.invalid/'+id+'/',configurable:true})}catch{}
+    /* the part of IndexedDB that Emscripten's save folders ("/idbfs") use, kept by the launcher; other databases are refused */
+    const dbs={};let got;const loaded=new Promise(res=>got=res);
+    addEventListener('message',e=>{if(e.source!==parent||!e.data||e.data.gl!=='files')return;e.data.files.forEach(([n,st,k,v])=>{const d=dbs[n]||(dbs[n]={});(d[st]||(d[st]=new Map())).set(k,v)});got()});
+    const later=fn=>setTimeout(fn,0),names=o=>({contains:k=>k in o,get length(){return Object.keys(o).length}});
+    function tx(n){
+      const t={pending:0,error:null,abort(){}},d=dbs[n];
+      const settle=()=>later(()=>{if(!t.pending&&!t.done){t.done=1;t.oncomplete&&t.oncomplete({target:t})}});
+      const req=fn=>{const q={error:null};t.pending++;later(()=>{q.result=fn();q.onsuccess&&q.onsuccess({target:q});t.pending--;settle()});return q};
+      t.objectStore=st=>{const m=d[st],cur=()=>{const q={},ks=[...m.keys()];let i=0;t.pending++;
+          const step=()=>later(()=>{const k=ks[i++];q.result=k===undefined?null:{key:m.get(k)&&m.get(k).timestamp,primaryKey:k,continue:()=>step()};if(k===undefined)t.pending--;q.onsuccess&&q.onsuccess({target:q});settle()});
+          step();return q};
+        return{indexNames:{contains:()=>false},createIndex(){},index:()=>({openKeyCursor:cur}),openKeyCursor:cur,
+          get:k=>req(()=>m.get(k)),getAllKeys:()=>req(()=>[...m.keys()]),
+          put:(v,k)=>req(()=>{m.set(k,v);parent.postMessage({gl:'fput',k:[n,st,k],v},'*');return k}),
+          delete:k=>req(()=>{m.delete(k);parent.postMessage({gl:'fdel',k:[n,st,k]},'*')}),
+          clear:()=>req(()=>{[...m.keys()].forEach(k=>parent.postMessage({gl:'fdel',k:[n,st,k]},'*'));m.clear()})}};
+      settle();return t;
+    }
+    Object.defineProperty(window,'indexedDB',{configurable:true,value:{open(n,ver){
+      const q={error:null};n=String(n);
+      if(n[0]!=='/'){later(()=>{q.error=new DOMException('Not available in the launcher','SecurityError');q.onerror&&q.onerror({target:q,preventDefault(){}})});return q}
+      loaded.then(()=>later(()=>{
+        const d=dbs[n]||(dbs[n]={}),db={name:n,version:ver||1,close(){},get objectStoreNames(){return names(d)},transaction:()=>tx(n),createObjectStore:st=>{d[st]=d[st]||new Map();return tx(n).objectStore(st)}};
+        q.result=db;q.transaction=tx(n);q.onupgradeneeded&&q.onupgradeneeded({target:q,oldVersion:0,newVersion:ver||1});q.onsuccess&&q.onsuccess({target:q});
+      }));return q},deleteDatabase(){return{}}}});
+    send('files');
+    /* tell the launcher once the game has really drawn something (Unity: once it has finished loading) */
+    let told=0,unity=0;const ready=()=>{if(!told++)send('ready')};
+    window.__glUnity=(c,o,p)=>{unity=1;return createUnityInstance(c,o,x=>{send('load',x);p&&p(x)}).then(i=>{ready();return i},e=>{send('fail',String(e&&e.message||e).slice(0,300));throw e})};
+    addEventListener('load',()=>{if(unity)return;requestAnimationFrame(()=>requestAnimationFrame(ready));setTimeout(ready,1500)});
+  }
+
+  async function download(g,onp,signal){
+    const base=GAMES_BASE||(location.protocol.startsWith('http')?new URL('games/',location.href).href:'');
+    if(!base)throw new Error('Games can’t be downloaded while this page is opened as a file. Open it from its website.');
+    const url=new URL(g.file,base).href,tries=[u=>fetch(u,{signal})];
+    if(localStorage.getItem('proxyUrl')&&new URL(url).origin!==location.origin)tries.push(u=>proxyFetch(u,{signal}));
+    let last;
+    for(const go of tries){
+      try{
+        const r=await go(url);if(!r.ok)throw new Error(r.status===404?'The game file isn’t on the server':'Download failed ('+r.status+')');
+        const parts=[];let got=0;
+        if(r.body){const rd=r.body.getReader();for(;;){const x=await rd.read();if(x.done)break;parts.push(x.value);got+=x.value.length;onp(got)}}
+        else{parts.push(await r.arrayBuffer())}
+        const blob=new Blob(parts,{type:'text/html'});
+        if(blob.size<g.bytes*.9)throw new Error('The download was cut short');
+        return blob;
+      }catch(e){if(signal.aborted)throw e;last=e}
+    }
+    throw last instanceof TypeError?new Error('Couldn’t reach the game server'):last;
+  }
+
+  async function page(g,blob){
+    const saved=await get('save:'+g.id).catch(()=>null),files=await get('files:'+g.id).catch(()=>null),seed=JSON.stringify(saved||[]).replace(/</g,'\\u003c');
+    let html=await blob.text();const unity=/\bcreateUnityInstance\(\s*(?=document|canvas)/.test(html);if(unity)html=html.replace(/\bcreateUnityInstance\(\s*(?=document|canvas)/,'__glUnity(');
+    const tag='<script>('+hook+')('+seed+','+JSON.stringify(g.id)+')<\/script>'+(unity?'<style>html,body{height:100%;overflow:hidden}#unity-canvas{position:fixed!important;inset:0;width:100vw!important;height:100vh!important}</style>':''),m=/<head(\s[^>]*)?>/i.exec(html),at=m?m.index+m[0].length:0;
+    return{saved:new Map(saved||[]),files:new Map((files||[]).map(x=>[JSON.stringify(x.slice(0,3)),x])),url:URL.createObjectURL(new Blob([html.slice(0,at),tag,html.slice(at)],{type:'text/html'}))};
+  }
+
+  function render(g,b,w){
+    b.style.position='relative';
+    let view=0,ctl=null,stop=null;
+    const halt=()=>{view++;if(ctl){ctl.abort();ctl=null}if(stop){stop();stop=null}};
+    w.cleanup.push(halt);
+    const shell=inner=>{b.innerHTML=`<div class="gl-ld"><div class="gl-c"><svg class="gl-logo" viewBox="0 0 48 48" aria-hidden="true">${IC[g.id]}</svg><div class="gl-title">${esc(g.name)}</div>${inner}</div></div>`;return $('.gl-ld',b)};
+
+    async function home(note){
+      halt();const my=view;
+      let f=null,s=null,fs=null;try{[f,s,fs]=await Promise.all([get('file:'+g.id),get('save:'+g.id),get('files:'+g.id)])}catch{}
+      if(my!==view)return;
+      const old=f&&f.ver!==g.ver,has=(s&&s.length)||(fs&&fs.length);
+      shell(`<div class="gl-sub">${esc(g.by)}</div><p class="gl-note">${esc(g.about)}</p>
+<div class="gl-acts">${f?'<button class="gl-btn p" data-play>Play</button>':`<button class="gl-btn p" data-get>Download (${mb(g.bytes)})</button>`}${old?'<button class="gl-btn" data-get>Update</button>':''}</div>
+<div class="gl-st" aria-live="polite">${f?'<i class="gl-dot"></i>Installed · '+mb(f.blob.size):'Saved in this browser after the first download'}</div>
+<div class="gl-links">${f?'<button data-rm>Remove game</button>':''}${has?'<button data-ex>Export save</button>':''}<button data-im>Import save</button>${g.page?'<button data-pg>About</button>':''}</div>${note?`<div class="gl-err">${esc(note)}</div>`:''}`);
+      const on=(q,fn)=>{const e=$(q,b);if(e)e.onclick=fn};
+      on('[data-play]',()=>play(f.blob));on('[data-get]',install);
+      on('[data-rm]',async()=>{await del('file:'+g.id);home('Removed. Your save is still here.')});
+      on('[data-ex]',()=>dlJson({game:g.id,save:s||[],files:(fs||[]).map(([n,st,k,v])=>[n,st,k,{t:+v.timestamp,m:v.mode,c:v.contents?b64(v.contents):null}])},g.id.replace(/[^\w-]+/g,'-')+'-save.json'));
+      on('[data-im]',importSave);on('[data-pg]',()=>window.open(g.page,'_blank','noopener'));
+      const p=$('.gl-btn.p',b);if(p)p.focus({preventScroll:true});
+    }
+
+    function importSave(){
+      const i=document.createElement('input');i.type='file';i.accept='.json,application/json';
+      i.onchange=async()=>{
+        const f=i.files[0];if(!f)return;
+        try{
+          const j=JSON.parse(await f.text());
+          if(j.game!==g.id||!Array.isArray(j.save)||!j.save.every(x=>Array.isArray(x)&&x.length===2&&x.every(y=>typeof y==='string')))throw 0;
+          const files=(j.files||[]).map(([n,st,k,v])=>{if([n,st,k].some(x=>typeof x!=='string'))throw 0;const o={timestamp:new Date(v.t),mode:v.m};if(v.c!=null)o.contents=unb64(v.c);return[n,st,k,o]});
+          if((((await get('save:'+g.id))||[]).length||((await get('files:'+g.id))||[]).length)&&!await sure('Replace your current '+g.name+' save?','Replace'))return;
+          await put('save:'+g.id,j.save);await put('files:'+g.id,files);home('Save imported.');
+        }catch{home('That isn’t a '+g.name+' save file.')}
+      };i.click();
+    }
+
+    async function install(){
+      halt();const my=view;ctl=new AbortController();
+      shell(`<div class="gl-bar" role="progressbar" aria-label="Downloading ${esc(g.name)}"><i></i></div><div class="gl-st" aria-live="polite">Connecting…</div><div class="gl-acts"><button class="gl-btn" data-x>Cancel</button></div>`);
+      $('[data-x]',b).onclick=()=>home();
+      const fill=$('.gl-bar i',b),st=$('.gl-st',b);
+      let blob;
+      try{blob=await download(g,n=>{if(my!==view)return;const p=Math.min(99,n/g.bytes*100);fill.style.width=p+'%';st.textContent=`Downloading  ${mb(n)} of ${mb(g.bytes)}  ·  ${Math.floor(p)}%`},ctl.signal)}
+      catch(e){if(my===view)home((e&&e.message)||'Download failed');return}
+      if(my!==view)return;
+      ctl=null;fill.style.width='100%';st.textContent='Installing…';
+      try{await put('file:'+g.id,{ver:g.ver,blob})}catch{toast('There wasn’t room to save the game, so it will download again next time',g.name)}
+      if(my===view)play(blob);
+    }
+
+    async function play(blob){
+      halt();const my=view,ld=shell('<div class="gl-bar ind"><i></i></div><div class="gl-st">Starting…</div>');
+      let pg;try{pg=await page(g,blob)}catch{if(my===view)home('The saved copy couldn’t be opened. Remove the game and download it again.');return}
+      if(my!==view){URL.revokeObjectURL(pg.url);return}
+      const f=document.createElement('iframe'),data=pg.saved,files=pg.files;let t=0,size=0;const late=setTimeout(shown,90000);
+      f.title=g.name;f.setAttribute('sandbox','allow-scripts allow-pointer-lock allow-popups allow-modals allow-forms allow-downloads');
+      f.allow='fullscreen; autoplay; gamepad';f.className='gl-frame';
+      const flush=()=>{if(!t)return;clearTimeout(t);t=0;Promise.all([put('save:'+g.id,[...data]),put('files:'+g.id,[...files.values()])]).catch(()=>toast('Couldn’t save your progress',g.name))};
+      const msg=e=>{
+        const d=e.data;if(e.source!==f.contentWindow||!d||typeof d.gl!=='string')return;
+        if(d.gl==='ready')return shown();
+        if(d.gl==='files')return f.contentWindow.postMessage({gl:'files',files:[...files.values()]},'*');
+        if(d.gl==='load'){const i=$('.gl-bar i',ld);if(i&&d.k>=0){i.parentNode.classList.remove('ind');i.style.width=Math.min(100,d.k*100)+'%'}return}
+        if(d.gl==='fail'){home('The game couldn’t start: '+d.k);return}
+        if(d.gl==='fput'||d.gl==='fdel'){
+          if(!Array.isArray(d.k)||d.k.length!==3||d.k.some(x=>typeof x!=='string'))return;const key=JSON.stringify(d.k);
+          if(d.gl==='fdel')files.delete(key);else{let n=0;files.forEach((v,k)=>{if(k!==key)n+=(v[3]&&v[3].contents||'').length});if(n+(d.v&&d.v.contents||'').length>6e7)return;files.set(key,[...d.k,d.v])}
+          if(!t)t=setTimeout(flush,300);return}
+        if(d.gl==='set'){if(typeof d.k!=='string'||typeof d.v!=='string')return;size=0;data.forEach((v,k)=>{if(k!==d.k)size+=k.length+v.length});if(size+d.k.length+d.v.length>2e7)return;data.set(d.k,d.v)}
+        else if(d.gl==='del')data.delete(d.k);else if(d.gl==='clear')data.clear();else return;
+        if(!t)t=setTimeout(flush,300);
+      };
+      addEventListener('message',msg);addEventListener('pagehide',flush);live.add(g.id);
+      stop=()=>{clearTimeout(late);removeEventListener('message',msg);removeEventListener('pagehide',flush);flush();f.remove();URL.revokeObjectURL(pg.url);live.delete(g.id)};
+      function shown(){if(!ld.isConnected||ld.classList.contains('out'))return;clearTimeout(late);f.focus();ld.classList.add('out');setTimeout(()=>ld.remove(),450)}
+      b.insertBefore(f,ld);f.src=pg.url;
+    }
+    home();
+  }
+
+  const b64=u=>{let s='';u=new Uint8Array(u.buffer||u,u.byteOffset||0,u.byteLength);for(let i=0;i<u.length;i+=8192)s+=String.fromCharCode(...u.subarray(i,i+8192));return btoa(s)};
+  const unb64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+
+  function add(id,def,svg){
+    const g=list[id]=Object.assign({id,by:'',about:'',ver:'1',bytes:0},def);
+    if(svg)IC[id]=svg;
+    APPS[id]={name:g.name,w:g.w||1000,h:g.h||660,render:g.render||((b,w)=>render(g,b,w))};
+    if(!GAME_IDS.includes(id))GAME_IDS.push(id);
+    /* into the Games folder the first time only, so moving it somewhere else sticks */
+    const done=S.glp||(S.glp={});if(done[id])return;done[id]=1;
+    const L=lgState(),G=L.groups.find(x=>x.id==='games');
+    if(G){if(!G.apps.includes(id)){lgTake(L,id);G.apps.push(id)}}
+    else{lgTake(L,id);L.groups.push({id:'games',name:'Games',apps:[id]});L.order.push('g:games')}
+    save();
+  }
+  return{add,list,live};
+})();
+WP.css('games',`.gl-ld{position:absolute;inset:0;z-index:2;display:flex;align-items:center;justify-content:center;overflow:auto;color:#e8eaed;font-family:var(--font);transition:opacity .4s;background:radial-gradient(ellipse 80% 70% at 50% 40%,#23272d 0,#14171a 60%,#0d0f11 100%)}
+.gl-ld.out{opacity:0;pointer-events:none}
+.gl-c{display:flex;flex-direction:column;align-items:center;width:min(440px,90%);padding:20px 0;text-align:center}
+.gl-logo{width:76px;height:76px;margin-bottom:18px;filter:drop-shadow(0 8px 20px #0007)}
+.gl-title{font-size:22px;font-weight:500}
+.gl-sub{font-size:13px;color:#9aa0a6;margin-top:5px}
+.gl-note{margin:14px 0 0;font-size:13.5px;line-height:1.5;color:#c4c7c5}
+.gl-acts{display:flex;gap:10px;margin-top:22px;flex-wrap:wrap;justify-content:center}
+.gl-btn{padding:9px 22px;border-radius:99px;border:1px solid #ffffff38;font-size:14px;font-weight:500;color:#e8eaed}
+.gl-btn:hover{background:#ffffff14}.gl-btn.p{background:#8ab4f8;border-color:#8ab4f8;color:#10233f}.gl-btn.p:hover{background:#a8c7fa}
+.gl-btn:focus-visible,.gl-links button:focus-visible{outline:2px solid #e8eaed;outline-offset:2px}
+.gl-bar{width:100%;max-width:300px;height:4px;border-radius:4px;background:#ffffff1a;position:relative;overflow:hidden;margin-top:26px}
+.gl-bar i{position:absolute;left:0;top:0;bottom:0;width:0;border-radius:4px;background:#8ab4f8;transition:width .2s}
+.gl-bar.ind i{width:32%;animation:glslide 1.3s ease-in-out infinite}
+.gl-st{font-size:12.5px;color:#9aa0a6;margin-top:14px;min-height:1.4em;font-variant-numeric:tabular-nums}
+.gl-dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:#81c995;margin-right:6px;vertical-align:middle}
+.gl-links{display:flex;gap:16px;margin-top:18px;flex-wrap:wrap;justify-content:center}
+.gl-links button{font-size:12.5px;color:#9aa0a6;text-decoration:underline;text-underline-offset:3px}.gl-links button:hover{color:#e8eaed}
+.gl-err:empty{display:none}.gl-btn:disabled{opacity:.5}.gl-err{margin-top:16px;font-size:13px;color:#fdd663}
+.gl-frame{position:absolute;inset:0;width:100%;height:100%;border:0;display:block;background:#000}
+@keyframes glslide{from{left:-32%}to{left:100%}}
+@media (prefers-reduced-motion:reduce){.gl-bar.ind i{animation:none;left:34%}}`);
+
+/* ============================== Lime Playground: downloaded and run the same way as Chromecraft (patch 1.9) ============================== */
+/* The first launch downloads it and installs it in this browser; after that it starts right away.
+   All of the game's own network traffic (fetch, XHR, WebSockets) is forced through your proxy. */
+(function(){
+/* Supabase (supabase/functions/games) fetches the file from the games-1.0 release on GitHub and passes it along */
+var LP_BASE=SB_URL+'/functions/v1/games?file=';
+var LP_VERS=[
+ {id:'1.0',url:LP_BASE+'limeplayground.html'}
+];
+var LP_CACHE='limeplayground-v1';
+var LP_LOGO='data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><rect width="48" height="48" fill="#17324d"/><circle cx="24" cy="24" r="16" fill="#4c9a2a"/><circle cx="24" cy="24" r="13.5" fill="#eef7c9"/><circle cx="24" cy="24" r="12" fill="#a4d65e"/><path d="M24 12v24M12 24h24M15.500 15.500l17 17M32.500 15.500l-17 17" stroke="#eef7c9" stroke-width="1.800"/><circle cx="24" cy="24" r="2" fill="#eef7c9"/></svg>');
+var LP_SVG='<defs><clipPath id="lpclip"><circle cx="24" cy="24" r="23"/></clipPath></defs>'
+  +'<image href="'+LP_LOGO+'" x="0" y="0" width="48" height="48" preserveAspectRatio="xMidYMid slice" clip-path="url(#lpclip)"/>'
+  +'<circle cx="24" cy="24" r="22.5" fill="none" stroke="#fff" stroke-opacity=".16"/>';
+
+WP.css('limeplayground',
+'.lp-ld{position:absolute;inset:0;z-index:2;display:flex;align-items:center;justify-content:center;overflow:hidden;color:#e8eaed;'
+ +'font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;transition:opacity .5s ease;'
+ +'background:radial-gradient(ellipse 80% 70% at 50% 40%,#23272d 0,#14171a 60%,#0d0f11 100%)}'
++'.lp-ld.out{opacity:0;pointer-events:none}'
++'.lp-c{position:relative;display:flex;flex-direction:column;align-items:center;width:min(440px,88%);text-align:center}'
++'.lp-c.wide{width:min(720px,94%)}'
++'.lp-logo{width:72px;height:72px;border-radius:17px;image-rendering:pixelated;box-shadow:0 10px 30px rgba(0,0,0,.45),0 0 0 1px rgba(255,255,255,.1);margin-bottom:22px}'
++'.lp-title{font-size:22px;font-weight:600;letter-spacing:.01em}'
++'.lp-title span{font-weight:400;color:#9aa0a6;margin-left:6px}'
++'.lp-sub{font-size:13px;color:#9aa0a6;margin-top:6px}'
++'.lp-bar{width:100%;max-width:300px;height:4px;border-radius:4px;background:rgba(255,255,255,.1);position:relative;overflow:hidden;margin-top:26px}'
++'.lp-bar i{position:absolute;left:0;top:0;bottom:0;width:0;border-radius:4px;background:linear-gradient(90deg,#8ab4f8,#a8c7fa);transition:width .25s ease}'
++'.lp-bar.ind i{width:32%;transition:none;animation:lpslide 1.3s cubic-bezier(.4,0,.2,1) infinite}'
++'.lp-bar.err i{width:100%;background:#f28b82}'
++'.lp-st{font-size:12.5px;color:#9aa0a6;margin-top:14px;min-height:1.4em;font-variant-numeric:tabular-nums;max-width:90%}'
++'.lp-actions{margin-top:18px;min-height:34px}'
++'.lp-btn{all:unset;cursor:pointer;font-size:13px;font-weight:500;color:#e8eaed;padding:8px 18px;border-radius:999px;border:1px solid rgba(255,255,255,.22)}'
++'.lp-btn:hover{background:rgba(255,255,255,.08)}.lp-btn:focus-visible{outline:2px solid #8ab4f8;outline-offset:2px}.lp-btn[hidden]{display:none}'
++'.lp-top{position:absolute;top:14px;left:16px}'
++'.lp-top button{all:unset;cursor:pointer;font-size:12.5px;color:#9aa0a6;padding:6px 10px;border-radius:8px}'
++'.lp-top button:hover{color:#e8eaed;background:rgba(255,255,255,.07)}.lp-top button:focus-visible{outline:2px solid #8ab4f8}'
++'.lp-cards{display:flex;gap:14px;margin-top:28px;flex-wrap:wrap;justify-content:center}'
++'.lp-card{box-sizing:border-box;cursor:pointer;width:150px;padding:18px 16px 16px;border-radius:14px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.1);'
+ +'display:flex;flex-direction:column;gap:8px;align-items:flex-start;text-align:left;transition:background .15s,border-color .15s,transform .15s}'
++'.lp-card:hover{background:rgba(255,255,255,.08);border-color:rgba(255,255,255,.22);transform:translateY(-1px)}'
++'.lp-card:focus-visible{outline:2px solid #8ab4f8;outline-offset:2px}'
++'.lp-card.last{border-color:rgba(138,180,248,.55)}'
++'.lp-num{font-size:30px;font-weight:300;letter-spacing:-.01em}'
++'.lp-meta{font-size:12px;color:#9aa0a6;display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-height:1.4em;width:100%}'
++'.lp-dot{width:6px;height:6px;border-radius:50%;background:#81c995;display:inline-block}'
++'.lp-rm{cursor:pointer;text-decoration:underline;text-underline-offset:2px;margin-left:auto;opacity:.8}.lp-rm:hover{color:#e8eaed;opacity:1}'
++'.lp-foot{font-size:11.5px;color:#6f757b;margin-top:22px;max-width:420px;line-height:1.5}'
++'.lp-foot.warn{color:#f0b866}'
++'@keyframes lpslide{from{left:-32%}to{left:100%}}'
++'@media (prefers-reduced-motion:reduce){.lp-bar.ind i{animation:none;left:34%}.lp-card{transition:none}}');
+
+/* ---- proxy settings (read every launch, so changing them in Settings takes effect next time) ---- */
+function lpProxy(){
+  var px='',key='',ws='';
+  try{px=(localStorage.getItem('proxyUrl')||'').replace(/\/+$/,'');key=localStorage.getItem('proxyKey')||'';ws=(localStorage.getItem('proxyWsUrl')||'').replace(/\/+$/,'')}catch(e){}
+  /* WebSockets go to the same function as everything else (https -> wss) unless you set proxyWsUrl */
+  var wsb=(ws||px).replace(/^http/i,'ws');
+  return {px:px,key:key,ws:wsb};
+}
+
+/* ---- this runs INSIDE the game page, before any of the game's own scripts ---- */
+function lpHookFn(PX,WSB,KEY){
+  var NWS=window.WebSocket,NF=window.fetch;
+  var BLOCK='https://proxy-not-configured.invalid/',BLOCKWS='wss://proxy-not-configured.invalid/';
+  /* multiplayer: every ws:// or wss:// server address is dialled through the proxy */
+  function PWS(url,protocols){
+    var plain=function(){return protocols!==undefined?new NWS(url,protocols):new NWS(url)};
+    var full;
+    try{full=new URL(String(url),location.href)}catch(e){return plain()}
+    if(full.protocol==='http:')full.protocol='ws:';else if(full.protocol==='https:')full.protocol='wss:';
+    if(full.protocol!=='ws:'&&full.protocol!=='wss:')return plain();
+    if(WSB&&String(url).indexOf(WSB)===0)return plain();
+    var dest=WSB?WSB+(WSB.indexOf('?')<0?'?':'&')+'url='+encodeURIComponent(full.href)+(KEY?'&key='+encodeURIComponent(KEY):''):BLOCKWS;
+    var s=protocols===undefined?new NWS(dest):new NWS(dest,protocols);
+    try{Object.defineProperty(s,'url',{get:function(){return full.href}})}catch(e){}
+    return s;
+  }
+  PWS.prototype=NWS.prototype;
+  ['CONNECTING','OPEN','CLOSING','CLOSED'].forEach(function(k){PWS[k]=NWS[k]});
+  try{Object.defineProperty(window,'WebSocket',{value:PWS,writable:true,configurable:true})}catch(e){window.WebSocket=PWS}
+  /* plain web requests go through the proxy too (blocked if no proxy is set) */
+  function rw(u){
+    if(typeof u!=='string'||!/^https?:\/\//i.test(u))return u;
+    if(!PX)return BLOCK;
+    if(u.indexOf(PX)===0)return u;
+    return PX+'?url='+encodeURIComponent(u)+'&_='+Date.now().toString(36);
+  }
+  window.fetch=function(input,init){
+    var isReq=typeof Request!=='undefined'&&input instanceof Request;
+    var url=isReq?input.url:String(input&&input.href||input);
+    var t=rw(url);
+    if(t===url)return NF.call(this,input,init);
+    init=Object.assign({},init||{});
+    var h=new Headers(init.headers||(isReq?input.headers:undefined));
+    if(h.has('Authorization')){h.set('x-forward-authorization',h.get('Authorization'));h.delete('Authorization')}
+    if(KEY)h.set('x-proxy-key',KEY);
+    init.headers=h;
+    return NF.call(this,isReq?new Request(t,input):t,init);
+  };
+  var oo=XMLHttpRequest.prototype.open,os=XMLHttpRequest.prototype.send,oh=XMLHttpRequest.prototype.setRequestHeader;
+  XMLHttpRequest.prototype.open=function(m,u){
+    var a=[].slice.call(arguments),s=String(u),t=rw(s);
+    this._lpp=(t!==s);a[1]=t;return oo.apply(this,a);
+  };
+  XMLHttpRequest.prototype.setRequestHeader=function(k,v){
+    if(this._lpp&&/^authorization$/i.test(k))k='x-forward-authorization';
+    return oh.call(this,k,v);
+  };
+  XMLHttpRequest.prototype.send=function(){
+    if(this._lpp&&KEY)try{oh.call(this,'x-proxy-key',KEY)}catch(e){}
+    return os.apply(this,arguments);
+  };
+}
+
+/* ---- get a version: saved copy first, otherwise download it and install it ---- */
+var lpRaw={},lpUrls={},lpPendRaw={},lpPendUrl={},lpLis={};
+function lpEmit(id,s,got,total){(lpLis[id]||[]).slice().forEach(function(f){try{f(s,got,total)}catch(e){}})}
+
+async function lpDownload(v,fn){
+  var r=await fn(v.url);
+  if(!r.ok)throw new Error('Download failed ('+r.status+')');
+  var total=0;
+  try{total=+r.headers.get('content-length')||0}catch(e){}
+  var blob;
+  if(r.body&&r.body.getReader){
+    var rd=r.body.getReader(),parts=[],got=0;
+    for(;;){
+      var x=await rd.read();
+      if(x.done)break;
+      parts.push(x.value);got+=x.value.length;
+      lpEmit(v.id,'download',got,total);
+    }
+    blob=new Blob(parts,{type:'text/html'});
+  }else{
+    blob=new Blob([await r.text()],{type:'text/html'});
+  }
+  if(blob.size<1000)throw new Error('The game file came back empty');
+  return blob;
+}
+
+/* the raw game file: memory, then saved copy, then download */
+function lpGetRaw(v){
+  if(lpRaw[v.id])return Promise.resolve(lpRaw[v.id]);
+  if(!lpPendRaw[v.id]){
+    lpPendRaw[v.id]=(async function(){
+      var blob=null;
+      try{var c=await caches.open(LP_CACHE),hit=await c.match(v.url);if(hit)blob=await hit.blob()}catch(e){}
+      if(!blob){
+        lpEmit(v.id,'connect');
+        var tries=[],P=lpProxy();
+        tries.push(function(u){return fetch(u)});
+        if(P.px)tries.push(function(u){return proxyFetch(u,{cache:'no-store'})});
+        var last=null;
+        for(var i=0;i<tries.length&&!blob;i++){try{blob=await lpDownload(v,tries[i])}catch(e){last=e}}
+        if(!blob)throw last||new Error('Download failed');
+        lpEmit(v.id,'install');
+        try{var c2=await caches.open(LP_CACHE);await c2.put(v.url,new Response(blob,{headers:{'content-type':'text/html'}}))}catch(e){}
+      }
+      return (lpRaw[v.id]=blob);
+    })();
+    var clr=function(){delete lpPendRaw[v.id]};
+    lpPendRaw[v.id].then(clr,clr);
+  }
+  return lpPendRaw[v.id];
+}
+
+/* put the proxy hook at the very top of the game's <head>, then hand the page to the iframe */
+async function lpBuild(v,sig){
+  var blob=await lpGetRaw(v);
+  lpEmit(v.id,'prepare');
+  var html=await blob.text(),P=lpProxy();
+  var hook='<script>('+lpHookFn.toString()+')('+JSON.stringify(P.px)+','+JSON.stringify(P.ws)+','+JSON.stringify(P.key)+');<\/script>';
+  var head=html.slice(0,8000),m,at=0;
+  if((m=/<head(\s[^>]*)?>/i.exec(head)))at=m.index+m[0].length;
+  else if((m=/<html(\s[^>]*)?>/i.exec(head)))at=m.index+m[0].length;
+  else if((m=/<!doctype[^>]*>/i.exec(head)))at=m.index+m[0].length;
+  var out=new Blob([html.slice(0,at),hook,html.slice(at)],{type:'text/html'});
+  if(lpUrls[v.id])try{URL.revokeObjectURL(lpUrls[v.id].url)}catch(e){}
+  var url=URL.createObjectURL(out);
+  lpUrls[v.id]={sig:sig,url:url};
+  return url;
+}
+
+function lpLoad(v,onp){
+  if(onp)(lpLis[v.id]=lpLis[v.id]||[]).push(onp);
+  var P=lpProxy(),sig=P.px+'|'+P.ws+'|'+P.key,p;
+  if(lpUrls[v.id]&&lpUrls[v.id].sig===sig)p=Promise.resolve(lpUrls[v.id].url);
+  else{
+    if(!lpPendUrl[v.id]){
+      lpPendUrl[v.id]=lpBuild(v,sig);
+      var clr=function(){delete lpPendUrl[v.id]};
+      lpPendUrl[v.id].then(clr,clr);
+    }
+    p=lpPendUrl[v.id];
+  }
+  var done=function(){if(onp&&lpLis[v.id])lpLis[v.id]=lpLis[v.id].filter(function(x){return x!==onp})};
+  p.then(done,done);
+  return p;
+}
+async function lpHas(v){try{var c=await caches.open(LP_CACHE);return !!(await c.match(v.url))}catch(e){return false}}
+async function lpRemove(v){try{var c=await caches.open(LP_CACHE);await c.delete(v.url)}catch(e){}delete lpRaw[v.id];if(lpUrls[v.id]){try{URL.revokeObjectURL(lpUrls[v.id].url)}catch(e){}delete lpUrls[v.id]}}
+function lpMB(n){return (n/1048576).toFixed(1)+' MB'}
+
+function appLimePlayground(b,w){
+  b.style.position='relative';
+  var view=0,LOGO='<img class="lp-logo" src="'+LP_LOGO+'" alt="">';
+  function last(){try{return localStorage.getItem('limeplayground.ver')}catch(e){return null}}
+  function setLast(id){try{localStorage.setItem('limeplayground.ver',id)}catch(e){}}
+  function shell(inner){b.innerHTML='<div class="lp-ld">'+inner+'</div>';return b.querySelector('.lp-ld')}
+
+  function picker(){
+    var my=++view,l=last(),P=lpProxy();
+    var foot=P.px
+      ?'<div class="lp-foot">Downloads are saved in this browser. All game traffic goes through your network setup.</div>'
+      :'<div class="lp-foot warn">The game’s online checks need the network setup. Add it in Settings, then relaunch.</div>';
+    var ld=shell('<div class="lp-c wide">'+LOGO+'<div class="lp-title">Lime Playground</div><div class="lp-sub">Choose a version</div>'
+      +'<div class="lp-cards">'+LP_VERS.map(function(v){
+        return '<div class="lp-card'+(v.id===l?' last':'')+'" role="button" tabindex="0" data-v="'+v.id+'">'
+          +'<span class="lp-num">'+v.id+'</span><span class="lp-meta" data-s="'+v.id+'">&nbsp;</span></div>'}).join('')
+      +'</div>'+foot+'</div>');
+    LP_VERS.forEach(function(v){
+      lpHas(v).then(function(h){
+        if(my!==view)return;
+        var m=ld.querySelector('[data-s="'+v.id+'"]');if(!m)return;
+        m.innerHTML=h?'<i class="lp-dot"></i>Installed<span class="lp-rm" role="button" tabindex="0" data-rm="'+v.id+'">Remove</span>':'Not downloaded';
+      });
+    });
+    ld.querySelectorAll('.lp-card').forEach(function(card){
+      function pick(e){
+        var rm=e.target.closest&&e.target.closest('[data-rm]');
+        var v=LP_VERS.filter(function(x){return x.id===card.dataset.v})[0];
+        if(rm){e.stopPropagation();lpRemove(v).then(picker);return}
+        go(v);
+      }
+      card.onclick=pick;
+      card.onkeydown=function(e){if(e.key==='Enter'||e.key===' '){e.preventDefault();pick(e)}};
+    });
+    var first=ld.querySelector('.lp-card.last')||ld.querySelector('.lp-card');if(first)first.focus({preventScroll:true});
+  }
+
+  function go(v){
+    var my=++view;setLast(v.id);
+    var ld=shell('<div class="lp-top"><button>‹ Versions</button></div><div class="lp-c">'+LOGO
+      +'<div class="lp-title">Lime Playground <span>'+v.id+'</span></div>'
+      +'<div class="lp-bar ind" role="progressbar" aria-label="Loading Lime Playground"><i></i></div>'
+      +'<div class="lp-st" aria-live="polite">Preparing…</div>'
+      +'<div class="lp-actions"><button class="lp-btn" hidden>Try again</button></div></div>');
+    var bar=ld.querySelector('.lp-bar'),fill=bar.querySelector('i'),st=ld.querySelector('.lp-st'),btn=ld.querySelector('.lp-btn');
+    ld.querySelector('.lp-top button').onclick=picker;
+    btn.onclick=function(){go(v)};
+    function prog(s,got,total){
+      if(my!==view)return;
+      if(s==='connect'){st.textContent='Connecting…'}
+      else if(s==='download'){
+        if(total){bar.classList.remove('ind');var p=Math.min(99,got/total*100);fill.style.width=p+'%';
+          st.textContent='Downloading  '+lpMB(got)+' of '+lpMB(total)+'  ·  '+Math.floor(p)+'%'}
+        else{st.textContent='Downloading  '+lpMB(got)}
+      }
+      else if(s==='install'){bar.classList.remove('ind');fill.style.width='100%';st.textContent='Installing…'}
+      else if(s==='prepare'){st.textContent='Preparing…'}
+    }
+    lpLoad(v,prog).then(function(url){
+      if(my!==view||!ld.isConnected)return;
+      bar.classList.remove('ind');fill.style.width='100%';st.textContent='Starting…';
+      var f=document.createElement('iframe');
+      f.style.cssText='position:absolute;inset:0;width:100%;height:100%;border:0;display:block;background:#000';
+      f.setAttribute('sandbox','allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-pointer-lock allow-downloads');
+      f.setAttribute('allow','fullscreen; autoplay; clipboard-read; clipboard-write; gamepad; keyboard-map');
+      f.setAttribute('allowfullscreen','');
+      var shown=false;
+      function show(){if(shown)return;shown=true;ld.classList.add('out');setTimeout(function(){ld.remove()},550)}
+      f.onload=function(){setTimeout(show,250)};
+      setTimeout(show,20000);
+      b.insertBefore(f,ld);
+      f.src=url;
+    }).catch(function(e){
+      if(my!==view)return;
+      bar.classList.remove('ind');bar.classList.add('err');fill.style.width='100%';
+      st.textContent='Couldn’t load: '+((e&&e.message)||e);
+      btn.hidden=false;
+    });
+  }
+  picker();
+}
+
+/* register the app, then put it in the Games folder */
+WP.app('limeplayground',{name:'Lime Playground',w:960,h:600,render:appLimePlayground},LP_SVG);
+if(GAME_IDS.indexOf('limeplayground')<0)GAME_IDS.push('limeplayground');
+try{
+  var L=lgState(),g=L.groups.find(function(x){return x.id==='games'});
+  if(g){
+    if(g.apps.indexOf('limeplayground')<0){lgTake(L,'limeplayground');g.apps.push('limeplayground')}
+  }else{
+    lgTake(L,'limeplayground');
+    L.groups.push({id:'games',name:'Games',apps:['limeplayground']});
+    L.order.push('g:games');
+  }
+  save();
+  if(!launcher.classList.contains('hidden'))drawLauncher($('#appSearch').value);
+}catch(e){console.warn('[limeplayground] couldn’t add to Games folder',e)}
+})();
+
 /* ---- Updates app ---- */
 IC.updates='<circle cx="24" cy="24" r="23" fill="#188038"/><path d="M34 24a10 10 0 1 1-3-7.1" fill="none" stroke="#fff" stroke-width="3.6" stroke-linecap="round"/><path d="M34 11v7h-7" fill="none" stroke="#fff" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>';
 APPS.updates={name:'Updates',w:500,h:600,render:appUpdates};
@@ -6789,4 +7311,3 @@ try{restoreSession()}catch{sessReady=true}
 </script>
 </body>
 </html>
-
